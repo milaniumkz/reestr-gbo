@@ -3,14 +3,18 @@ set -euo pipefail
 commit="${1:?Commit required}"
 [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
 server="${DEPLOY_USER:-root}@${DEPLOY_HOST:?Host required}"
+# Full storage backups can be silent for many minutes. Keep the SSH channel
+# active through NAT/firewall idle timeouts without weakening host verification.
+ssh_options=(-o ServerAliveInterval=20 -o ServerAliveCountMax=9)
+export RSYNC_RSH='ssh -o ServerAliveInterval=20 -o ServerAliveCountMax=9'
 mkdir -p ~/.ssh
 printf '%s\n' "${KNOWN_HOSTS:?Known host required}" > ~/.ssh/known_hosts
 chmod 600 ~/.ssh/known_hosts
-remote="$(ssh "$server" 'mktemp -d /tmp/reestr-web.XXXXXX')"
-trap 'ssh "$server" "rm -rf -- \"$remote\""' EXIT
+remote="$(ssh "${ssh_options[@]}" "$server" 'mktemp -d /tmp/reestr-web.XXXXXX')"
+trap 'ssh "${ssh_options[@]}" "$server" "rm -rf -- \"$remote\""' EXIT
 rsync -az build/web/ "$server:$remote/web/"
-scp ops/backup-reestr.sh "$server:$remote/backup.sh"
-ssh "$server" "bash -s -- '$remote' '$commit'" <<'REMOTE'
+scp "${ssh_options[@]}" ops/backup-reestr.sh "$server:$remote/backup.sh"
+ssh "${ssh_options[@]}" "$server" "bash -s -- '$remote' '$commit'" <<'REMOTE'
 set -euo pipefail
 staged="$1/web"
 backup_script="$1/backup.sh"
