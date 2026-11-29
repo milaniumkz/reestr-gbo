@@ -3942,7 +3942,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
                           onRotate: _ownsQualityReview
                               ? _rotateInspectionPhoto
                               : null,
-                          child: _buildScreen(),
+                          child: _QualityInspectionScope(
+                            number:
+                                _isQualityControl &&
+                                    (screen == 40 ||
+                                        (screen >= 15 &&
+                                            screen <= 23 &&
+                                            _editingQualityInspection))
+                                ? selectedInspection?.certificateNumber
+                                : null,
+                            child: _buildScreen(),
+                          ),
                         ),
                       ),
                     ),
@@ -4905,6 +4915,17 @@ class _AppAlertBanner extends StatelessWidget {
   }
 }
 
+class _QualityInspectionScope extends InheritedWidget {
+  const _QualityInspectionScope({required this.number, required super.child});
+  final String? number;
+  static String? numberOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_QualityInspectionScope>()
+      ?.number;
+  @override
+  bool updateShouldNotify(_QualityInspectionScope oldWidget) =>
+      number != oldWidget.number;
+}
+
 class _AppScreen extends StatelessWidget {
   const _AppScreen({
     required this.title,
@@ -5012,6 +5033,8 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final metrics = ResponsiveMetrics.of(context);
+    final number = _QualityInspectionScope.numberOf(context);
+    final hasNumber = number != null && number.isNotEmpty;
     final canGoBack = leadingBack || _NavScope.canGoBackOf(context);
     final back = _NavScope.backOf(context);
     return Padding(
@@ -5055,6 +5078,16 @@ class _Header extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (hasNumber)
+                    Text(
+                      '${tr(context, 'Инспекция')} № $number',
+                      key: const ValueKey('quality-inspection-number'),
+                      style: const TextStyle(
+                        color: green,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
                   Text(
                     title,
                     maxLines: metrics.isCompact ? 2 : 1,
@@ -7086,6 +7119,10 @@ class _CertificateDocumentCard extends StatelessWidget {
 }
 
 void _openFullScreenImage(BuildContext context, String url, String title) {
+  final number = _QualityInspectionScope.numberOf(context);
+  final heading = number != null && number.isNotEmpty
+      ? '${tr(context, 'Инспекция')} № $number · $title'
+      : title;
   showDialog<void>(
     context: context,
     barrierColor: Colors.black,
@@ -7127,7 +7164,7 @@ void _openFullScreenImage(BuildContext context, String url, String title) {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      title,
+                      heading,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(

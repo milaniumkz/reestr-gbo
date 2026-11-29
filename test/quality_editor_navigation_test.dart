@@ -130,7 +130,17 @@ void main() {
     t,
   ) async {
     await open(t);
+    final number = find.byKey(const ValueKey('quality-inspection-number'));
+    expect(find.text('Инспекция № 777'), findsOneWidget);
+    final before = t.getTopLeft(number);
+    await t.drag(
+      find.byType(SingleChildScrollView).first,
+      const Offset(0, -600),
+    );
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(number), before);
     await edit(t);
+    expect(find.text('Инспекция № 777'), findsOneWidget);
     expect(find.text('Исправление инспекции'), findsOneWidget);
     expect(
       t
