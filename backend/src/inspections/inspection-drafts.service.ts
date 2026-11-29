@@ -40,7 +40,14 @@ export class InspectionDraftsService {
  }
  async list(actor:RequestUser){
   await this.inspector(actor);
-  return {items:await this.db.inspectionDraft.findMany({where:{userId:actor.sub,organization:{status:'active',members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}}},select:{id:true,organizationId:true,fields:true,files:true,version:true,updatedAt:true},orderBy:{updatedAt:'desc'},take:100})};
+  const items=await this.db.inspectionDraft.findMany({where:{userId:actor.sub,organization:{status:'active',members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}}},select:{id:true,organizationId:true,fields:true,files:true,version:true,updatedAt:true},orderBy:{updatedAt:'desc'},take:100});
+  const ids=[...new Set(items.map(row=>(row.fields as any)?.draftInspectionId).filter((id):id is string=>typeof id==='string'&&uuid.test(id)))];
+  if(!ids.length)return {items};
+  // A lost client cleanup response must not leave an already-delivered
+  // inspection displayed as an unsent draft on another device.
+  const delivered=await this.db.inspection.findMany({where:{id:{in:ids},createdById:actor.sub,status:{in:['submitted','quality_approved','approved']}},select:{id:true,organizationId:true}});
+  const sent=new Map(delivered.map(row=>[row.id,row.organizationId]));
+  return {items:items.filter(row=>sent.get((row.fields as any)?.draftInspectionId)!==row.organizationId)};
  }
  async detail(actor:RequestUser,id:string){return this.owned(actor,id);}
  async save(actor:RequestUser,id:string,input:{organizationId:string;version:number;fields:unknown}){

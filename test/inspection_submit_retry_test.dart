@@ -193,9 +193,11 @@ void main() {
         );
         await t.pumpAndSettle();
         Future<void> send() async {
-          final button = find.text('Отправить в контроль качества');
+          final button = find.text('Завершить заполнение');
           await t.ensureVisible(button);
           await t.tap(button);
+          await t.pumpAndSettle();
+          await t.tap(find.text('Отправить в отдел качества'));
           await t.pumpAndSettle();
           expect(find.text('Адрес места инспекции'), findsOneWidget);
           await t.tap(find.text('Продолжить'));

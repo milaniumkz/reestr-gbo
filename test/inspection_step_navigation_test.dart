@@ -213,7 +213,8 @@ void main() {
           },
         ),
       );
-      await forward(t, 'Отправить в контроль качества');
+      await forward(t, 'Завершить заполнение');
+      await forward(t, 'Отправить в отдел качества');
       expect(store.entries['inspector']!.fields['screen'], 18);
       expect(store.entries['inspector']!.fields['draftInspectionId'], isNull);
       expect(find.text('Далее'), findsNothing);
@@ -234,7 +235,8 @@ void main() {
           },
         ),
       );
-      await forward(t, 'Отправить в контроль качества');
+      await forward(t, 'Завершить заполнение');
+      await forward(t, 'Отправить в отдел качества');
       expect(store.entries['inspector']!.fields['screen'], 18);
       await back(t);
       expect(store.entries['inspector']!.fields['screen'], 17);
