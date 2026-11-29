@@ -4,6 +4,7 @@ import 'identity/inspector_identity_page.dart';
 import 'widgets/inspection_address_gate.dart';
 import 'widgets/quality_certificate_uploads.dart';
 import 'widgets/certificate_number_availability.dart';
+import 'widgets/inspection_destination_dialog.dart';
 import 'platform/web_updates.dart';
 import 'platform/inspection_recovery_store.dart';
 import 'data/inspection_recovery.dart';
@@ -901,7 +902,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         },
       );
 
-  Future<void> _persistInspectionRecovery() async {
+  Future<void> _persistInspectionRecovery({
+    bool immediateRemote = false,
+  }) async {
     if (!_canRecover ||
         _restoringRecovery ||
         (_localDraftId == null && (screen < 15 || screen > 23))) {
@@ -923,7 +926,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!mounted || currentUser?.id != owner) return;
       _remoteDraftTimer?.cancel();
       if (kIsWeb) {
-        if (screen < 15 || screen > 23) {
+        if (immediateRemote || screen < 15 || screen > 23) {
           _queueDraftSync(owner, snapshot);
         } else {
           _remoteDraftTimer = Timer(
@@ -1077,6 +1080,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       } catch (_) {}
     }
     if (!mounted || currentUser?.id != owner) return;
+    final sent = myInspections
+        .where(
+          (item) =>
+              item.createdById == owner &&
+              qualityInspectionStatuses.contains(item.status),
+        )
+        .map((item) => item.id)
+        .toSet();
+    merged.removeWhere(
+      (id, draft) =>
+          _finishedDraftIds.contains(id) ||
+          sent.contains(draft.fields['draftInspectionId']),
+    );
     setState(
       () =>
           _savedDrafts = merged.values.toList()
@@ -2858,6 +2874,127 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     return inspectionId;
   }
 
+  Future<void> _chooseInspectionDestination() async {
+    if (_inspectionSubmitting || _checkingSelectedFile) return;
+    if (_editingQualityInspection) return _submitInspection();
+    final owner = currentUser?.id;
+    final draft = _localDraftId ??= newInspectionDraftId();
+    setState(() => _inspectionSubmitting = true);
+    InspectionDestination? destination;
+    try {
+      destination = await chooseInspectionDestination(context);
+    } finally {
+      if (mounted) setState(() => _inspectionSubmitting = false);
+    }
+    if (!mounted ||
+        screen != 23 ||
+        currentUser?.id != owner ||
+        _localDraftId != draft) {
+      return;
+    }
+    if (destination == InspectionDestination.draft) {
+      await _saveInspectionAsDraft();
+    } else if (destination == InspectionDestination.quality) {
+      await _submitInspection();
+    }
+  }
+
+  void _leaveSavedInspection(String message, {String? submittedDraftId}) {
+    _remoteDraftTimer?.cancel();
+    _recoveryTimer?.cancel();
+    final restoring = _restoringRecovery;
+    _restoringRecovery = true;
+    try {
+      go(14);
+      setState(() {
+        _localDraftId = null;
+        _lastDraftStep = 15;
+        _recoveryCompleted = false;
+        _draftConflict = false;
+        _history.removeWhere((step) => step >= 15 && step <= 23);
+        if (submittedDraftId != null) {
+          _savedDrafts.removeWhere((draft) => draft.id == submittedDraftId);
+        }
+        _webInspectionInProgress = false;
+        apiState = message;
+        cylinderPhotoBytes = null;
+        vehiclePhotoBytes = null;
+        techPassportPhotoBytes = null;
+        packageDocumentBytes = const {};
+        draftVehicleId = null;
+        draftInspectionId = null;
+        protectedInspectionPhotosLocked = false;
+      });
+    } finally {
+      _restoringRecovery = restoring;
+    }
+    markWebChangesSaved();
+  }
+
+  Future<void> _saveInspectionAsDraft() async {
+    if (_inspectionSubmitting || !_canRecover) return;
+    final owner = currentUser!.id;
+    final id = _localDraftId ??= newInspectionDraftId();
+    setState(() => _inspectionSubmitting = true);
+    try {
+      await _persistInspectionRecovery(immediateRemote: true);
+      if (kIsWeb) await _remoteDraftQueue.timeout(const Duration(seconds: 100));
+      if (!mounted ||
+          currentUser?.id != owner ||
+          _localDraftId != id ||
+          screen != 23) {
+        return;
+      }
+      final saved = (kIsWeb
+          ? _fullySyncedDraftIds.contains(id) && !_draftConflict
+          : _lastDraftLocalSaveOk);
+      if (!saved) {
+        throw StateError(
+          'Не удалось сохранить черновик на сервере. Не закрывайте страницу и повторите сохранение.',
+        );
+      }
+      _leaveSavedInspection('Инспекция сохранена в черновики');
+      await _loadSavedDrafts();
+    } catch (error) {
+      if (mounted && currentUser?.id == owner) {
+        setState(
+          () => apiState = error is StateError
+              ? error.message
+              : 'Не удалось сохранить черновик. Повторите сохранение.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _inspectionSubmitting = false);
+    }
+  }
+
+  Future<void> _finishQualitySubmission(String owner, String? id) async {
+    if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
+    _recoveryCompleted = true;
+    if (id != null) _finishedDraftIds.add(id);
+    _remoteDraftTimer?.cancel();
+    await _remoteDraftQueue;
+    _recoveryTimer?.cancel();
+    if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
+    try {
+      if (id != null) {
+        await _recovery.clearDraft(owner, id);
+        if (kIsWeb) await repositories.inspections.removeDraft(id);
+      } else {
+        await _recovery.clear(owner);
+      }
+    } catch (_) {}
+    try {
+      await _loadMyInspections();
+    } catch (_) {}
+    if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
+    _leaveSavedInspection(
+      'Инспекция отправлена в отдел качества',
+      submittedDraftId: id,
+    );
+    await _loadSavedDrafts();
+  }
+
   Future<void> _submitInspection() async {
     if (_inspectionSubmitting || _checkingSelectedFile) return;
     setState(() => _inspectionSubmitting = true);
@@ -2881,6 +3018,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         return;
       }
 
+      final owner = currentUser?.id;
+      if (owner == null) throw StateError('Войдите в аккаунт инспектора');
+      if (draftInspectionId != null) {
+        final privateId = _localDraftId;
+        final existing = await repositories.inspections.detail(
+          draftInspectionId!,
+        );
+        if (qualityInspectionStatuses.contains(existing.status)) {
+          await _finishQualitySubmission(owner, privateId);
+          return;
+        }
+      }
       final missingLocal = <String>[
         if (usesTwoCylinders && !_hasPackagePhoto('cylinder_label_2'))
           'Фото бирки второго баллона',
@@ -2903,6 +3052,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         return;
       }
       final inspectionId = await _ensureInspectionDraft();
+      final privateId = _localDraftId;
       setState(() => apiState = 'Загрузка фото и документов');
       await _uploadPendingInspectionFiles(inspectionId);
       final readiness = await repositories.inspections.readiness(inspectionId);
@@ -2915,39 +3065,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _goToMissingInspectionStep(message);
         return;
       }
-      await repositories.inspections.setStatus(inspectionId, 'submitted');
-      _recoveryCompleted = true;
-      if (_localDraftId != null) _finishedDraftIds.add(_localDraftId!);
-      _remoteDraftTimer?.cancel();
-      await _remoteDraftQueue;
-      _recoveryTimer?.cancel();
-      if (currentUser != null) {
-        try {
-          if (_localDraftId != null) {
-            await _recovery.clearDraft(currentUser!.id, _localDraftId!);
-            if (kIsWeb) {
-              await repositories.inspections.removeDraft(_localDraftId!);
-            }
-          } else {
-            await _recovery.clear(currentUser!.id);
-          }
-        } catch (_) {}
-      }
-      await _loadMyInspections();
-      if (!mounted) return;
-      setState(() {
-        _webInspectionInProgress = false;
-        markWebChangesSaved();
-        apiState = 'Инспекция отправлена';
-        cylinderPhotoBytes = null;
-        vehiclePhotoBytes = null;
-        techPassportPhotoBytes = null;
-        packageDocumentBytes = const {};
-        draftVehicleId = null;
-        draftInspectionId = null;
-        protectedInspectionPhotosLocked = false;
-      });
-      go(14);
+      await repositories.inspections.submitToQuality(inspectionId);
+      if (!mounted || currentUser?.id != owner) return;
+      await _finishQualitySubmission(owner, privateId);
     } catch (error) {
       final message = error is StateError
           ? error.message
@@ -3288,6 +3408,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!stillCurrent()) return;
       setState(() => apiState = '');
       go(16);
+      await _persistInspectionRecovery(immediateRemote: true);
     } catch (error) {
       if (stillCurrent()) {
         setState(
@@ -4285,7 +4406,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       ),
       23 => _ReviewStep(
         busy: _inspectionSubmitting,
-        onSubmit: _submitInspection,
+        onSubmit: _chooseInspectionDestination,
         editingQuality: _editingQualityInspection,
       ),
       24 => _InspectorHome(
@@ -8464,7 +8585,7 @@ class _ReviewStep extends StatelessWidget {
       title: 'Проверка данных',
       subtitle: editingQuality
           ? 'Исправления контроля качества'
-          : 'Перед отправкой в контроль качества',
+          : 'Выберите, куда сохранить инспекцию',
       activeNav: 1,
       child: Column(
         children: [
@@ -8480,7 +8601,7 @@ class _ReviewStep extends StatelessWidget {
           _PrimaryButton(
             text: editingQuality
                 ? 'Сохранить исправления'
-                : 'Отправить в контроль качества',
+                : 'Завершить заполнение',
             icon: busy ? Icons.hourglass_top_rounded : Icons.send_rounded,
             onTap: busy ? null : onSubmit,
           ),

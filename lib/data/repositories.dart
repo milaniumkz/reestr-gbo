@@ -8,6 +8,8 @@ import 'app_environment.dart';
 import 'models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+const qualityInspectionStatuses = {'submitted', 'quality_approved', 'approved'};
+
 class PasswordLoginResult {
   const PasswordLoginResult({this.user, this.passwordChangeToken});
   final AppUser? user;
@@ -665,6 +667,28 @@ class InspectionRepository {
       'confirmed': ?confirmed,
     });
     return InspectionSummary.fromJson(response);
+  }
+
+  /// A lost PATCH response is not evidence that delivery failed. Confirm the
+  /// actual record before retaining it as an unsent draft or reporting success.
+  Future<InspectionSummary> submitToQuality(String id) async {
+    bool confirmed(InspectionSummary item) =>
+        item.id == id && qualityInspectionStatuses.contains(item.status);
+    try {
+      final result = await setStatus(id, 'submitted');
+      if (confirmed(result)) return result;
+    } catch (error, stack) {
+      try {
+        final actual = await detail(id);
+        if (confirmed(actual)) return actual;
+      } catch (_) {}
+      Error.throwWithStackTrace(error, stack);
+    }
+    final actual = await detail(id);
+    if (confirmed(actual)) return actual;
+    throw StateError(
+      'Инспекция осталась в черновике и не отправлена в отдел качества. Повторите отправку.',
+    );
   }
 
   Future<void> claimQualityReview(String id) async {

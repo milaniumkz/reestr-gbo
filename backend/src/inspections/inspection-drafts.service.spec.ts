@@ -10,6 +10,7 @@ function fixture(){
   create:jest.fn(async({data}:any)=>{if(row)throw Object.assign(new Error('exists'),{code:'P2002'});row={...data,version:1,files:{},updatedAt:new Date()};return structuredClone(row)}),
   updateMany:jest.fn(async({where,data}:any)=>{if(!row||row.id!==where.id||row.userId!==where.userId||row.version!==where.version)return{count:0};row={...row,...data,version:row.version+1};return{count:1}}),
   findMany:jest.fn(async()=>row?[row]:[]),deleteMany:jest.fn(async({where}:any)=>{if(row?.id===where.id&&row.userId===where.userId)row=null;return{count:1}})},inspection:{create:jest.fn(),update:jest.fn()}};
+ db.inspection.findMany=jest.fn(async()=>[]);
  const blobs=new Map<string,Buffer>();const storage:any={putObject:jest.fn(async(v:any)=>{blobs.set(v.key,Buffer.from(v.body));return{id:'file'}}),readObject:jest.fn(async(key:string)=>blobs.get(key))};
  const moderation:any={check:jest.fn(async()=>({moderationStatus:'manual_review'}))};
  const service=new InspectionDraftsService(db,storage,moderation);
@@ -17,6 +18,22 @@ function fixture(){
  return {service,db,storage,moderation,fields,blobs,setRole:(v:string)=>{role=v},setMember:(v:boolean)=>{member=v},create:()=>service.save(actor,id,{organizationId:org,version:0,fields})};
 }
 describe('Private server inspection drafts',()=>{
+ it('hides a confirmed delivery from the draft list without deleting private data',async()=>{
+  const f=fixture();const linked='33333333-3333-4333-8333-333333333333';
+  await f.service.save(actor,id,{organizationId:org,version:0,fields:{...f.fields,draftInspectionId:linked}});
+  f.db.inspection.findMany.mockResolvedValue([{id:linked,organizationId:org}]);
+  expect((await f.service.list(actor)).items).toEqual([]);
+  expect(f.db.inspection.findMany).toHaveBeenCalledWith({where:{id:{in:[linked]},createdById:actor.sub,status:{in:['submitted','quality_approved','approved']}},select:{id:true,organizationId:true}});
+  expect(f.db.inspectionDraft.deleteMany).not.toHaveBeenCalled();
+  expect((await f.service.detail(actor,id)).fields).toHaveProperty('draftInspectionId',linked);
+ });
+ it('keeps unsent or unrelated linked drafts visible',async()=>{
+  const f=fixture();const linked='33333333-3333-4333-8333-333333333333';
+  await f.service.save(actor,id,{organizationId:org,version:0,fields:{...f.fields,draftInspectionId:linked}});
+  expect((await f.service.list(actor)).items).toHaveLength(1);
+  f.db.inspection.findMany.mockResolvedValue([{id:linked,organizationId:'other-org'}]);
+  expect((await f.service.list(actor)).items).toHaveLength(1);
+ });
  it('saves incomplete fields without creating/sending an inspection',async()=>{const f=fixture();expect(await f.create()).toMatchObject({userId:actor.sub,version:1,fields:{screen:18}});expect(f.db.inspection.create).not.toHaveBeenCalled();expect(f.db.inspection.update).not.toHaveBeenCalled();});
  it('enforces owner isolation for reads, files and deletion',async()=>{const f=fixture();await f.create();const other={...actor,sub:'inspector-b'};await expect(f.service.detail(other,id)).rejects.toThrow('не найден');await expect(f.service.file(other,id,'primary_tech')).rejects.toThrow('не найден');await expect(f.service.remove(other,id)).rejects.toThrow('не найден');expect(await f.service.detail(actor,id)).toHaveProperty('version',1);});
  it.each(['quality_control','admin'])('refuses %s accounts even inside the same organization',async role=>{const f=fixture();f.setRole(role);await expect(f.create()).rejects.toThrow('только инспектору');expect(f.db.inspectionDraft.create).not.toHaveBeenCalled();});

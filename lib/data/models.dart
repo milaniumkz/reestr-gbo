@@ -581,6 +581,7 @@ class InspectionSummary {
     this.inspectionLat,
     this.inspectionLng,
     this.createdByName = '',
+    this.createdById = '',
     this.createdByPhone = '',
     this.submittedByName = '',
     this.submittedByPhone = '',
@@ -640,6 +641,7 @@ class InspectionSummary {
   final double? inspectionLat;
   final double? inspectionLng;
   final String createdByName;
+  final String createdById;
   final String createdByPhone;
   final String submittedByName;
   final String submittedByPhone;
@@ -759,6 +761,8 @@ class InspectionSummary {
       inspectionLat: double.tryParse(json['lat']?.toString() ?? ''),
       inspectionLng: double.tryParse(json['lng']?.toString() ?? ''),
       createdByName: createdBy['fullName']?.toString() ?? '',
+      createdById:
+          json['createdById']?.toString() ?? createdBy['id']?.toString() ?? '',
       createdByPhone: createdBy['phone']?.toString() ?? '',
       submittedByName: submittedBy['fullName']?.toString() ?? '',
       submittedByPhone: submittedBy['phone']?.toString() ?? '',
