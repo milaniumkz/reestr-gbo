@@ -40,6 +40,7 @@ on:
           - photo-moderation-status
           - publish-inspection-drafts
           - publish-backend-patch
+          - publish-backup-safety
           - resume-checked-release
           - status
           - logs
@@ -238,6 +239,7 @@ jobs:
             photo-moderation-status) bash ops/photo-moderation-status.sh ;;
             publish-inspection-drafts) bash ops/publish-inspection-drafts.sh ;;
             publish-backend-patch) bash ops/publish-backend-patch.sh ;;
+            publish-backup-safety) bash ops/publish-backup-safety.sh ;;
             deploy-admin) DEPLOY_COMPONENTS=admin bash ops/deploy-production.sh "$(git rev-parse HEAD)" ;;
             deploy-services) DEPLOY_COMPONENTS=services bash ops/deploy-production.sh "$(git rev-parse HEAD)" ;;
             inventory-inspection-data) bash ops/purge-inspection-data.sh inventory ;;
