@@ -12,7 +12,7 @@ case "$OPERATION" in
     ssh "$SERVER" "set -e; echo VERSION; cat '${APP_DIR}/VERSION' 2>/dev/null || true; echo SERVICES; systemctl --no-pager --full status reestr-backend reestr-admin | sed -n '1,80p'; echo HEALTH; curl -fsS http://127.0.0.1:3000/api/v1/health || true"
     ;;
   logs)
-    ssh "$SERVER" 'df -h /; free -m; systemctl show reestr-backend -p ActiveState -p SubState -p Result -p NRestarts -p ExecMainStatus; journalctl -u reestr-backend --since "2 hours ago" -n 100 --no-pager; journalctl -k --since "24 hours ago" --no-pager | grep -Ei "out of memory|oom|killed process|no space" | tail -n 20 || true'
+    ssh "$SERVER" 'df -h /; df -i /; du -h --max-depth=1 /opt/reestr/backups /var/log /tmp /root/.cache /opt/reestr/releases 2>/dev/null | sort -h | tail -n 35; echo BACKEND_ERRORS; tail -n 35 /var/log/reestr/backend-error.log; echo BACKUP_SERVICE; systemctl is-active reestr-backup || true; echo BACKUP_FILES; find /opt/reestr/backups -maxdepth 2 -type f -printf "%p %s\n" | tail -n 45'
     ;;
   restart)
     ssh "$SERVER" "systemctl restart reestr-backend reestr-admin && systemctl reload nginx && curl -fsS http://127.0.0.1:3000/api/v1/health"
