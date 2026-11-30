@@ -60,3 +60,22 @@ for line in p.stdout.splitlines():
 if shutil.which('docker'):command('docker_disk',['docker','system','df'])
 command('timers',['systemctl','list-timers','--all','--no-pager','reestr*'])
 emit('web_files',[{'name':n,'bytes':os.stat('/opt/reestr/app/build/web/'+n).st_size} for n in os.listdir('/opt/reestr/app/build/web') if os.path.isfile('/opt/reestr/app/build/web/'+n)])
+
+for path in ['/opt/reestr/storage/ersi-gbo','/opt/reestr/storage/private/identity','/opt/reestr/app/build/web','/opt/reestr/app/tech','/var/cache','/var/lib/containerd','/var/lib/postgresql','/opt/reestr/app/Новая папка','/opt/reestr/app/tmp']:
+ if os.path.isdir(path):command('detail:'+path,['du','-x','-B1','--max-depth=1',path])
+if shutil.which('docker'):
+ command('docker_detail',['docker','system','df','-v'])
+ command('docker_containers',['docker','ps','-a','--format','{{.Names}}|{{.Image}}|{{.Status}}'])
+command('active_app_services',['systemctl','show','reestr-backend','reestr-admin','reestr-tech','-p','ActiveState','-p','WorkingDirectory','-p','ExecStart'])
+# Scan only small application rollback archives, never read user documents.
+archives=[]
+import tarfile
+for name in sorted(os.listdir('/opt/reestr/backups')):
+ path='/opt/reestr/backups/'+name
+ if not os.path.isfile(path) or not name.endswith(('.tgz','.tar.gz')) or os.stat(path).st_size>300*1024*1024:continue
+ try:
+  with tarfile.open(path,'r:gz') as ar:
+   packages=[{'name':m.name,'bytes':m.size} for m in ar if m.name.lower().endswith(('.apk','.aab','.ipa'))]
+  archives.append({'archive':name,'packages':packages})
+ except Exception as e:archives.append({'archive':name,'error':str(e)})
+emit('packages_inside_app_archives',archives)
