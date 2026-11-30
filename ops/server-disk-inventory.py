@@ -79,3 +79,28 @@ for name in sorted(os.listdir('/opt/reestr/backups')):
   archives.append({'archive':name,'packages':packages})
  except Exception as e:archives.append({'archive':name,'error':str(e)})
 emit('packages_inside_app_archives',archives)
+# Reference-only check: classify staged draft files without reading photographs.
+query='''SELECT coalesce(json_agg(k),'[]') FROM (
+ SELECT e.value->>'objectKey' AS k FROM "InspectionDraft" d CROSS JOIN LATERAL jsonb_each(d.files) e
+ UNION SELECT "objectKey" FROM "InspectionPhoto"
+ UNION SELECT "objectKey" FROM "Banner"
+ UNION SELECT "objectKey" FROM "CertificateImportJob"
+) refs WHERE k IS NOT NULL'''
+p=subprocess.run(['runuser','-u','postgres','--','psql','-d','ersi_gbo','-At','-c',query],capture_output=True,text=True)
+if p.returncode==0:
+ refs=set(json.loads(p.stdout));totals=collections.defaultdict(lambda:{'files':0,'bytes':0})
+ scan='/opt/reestr/storage/ersi-gbo/inspection-drafts'
+ for directory,_,files in os.walk(scan,followlinks=False):
+  for name in files:
+   path=os.path.join(directory,name)
+   if os.path.islink(path):continue
+   try:st=os.stat(path)
+   except OSError:continue
+   key=os.path.relpath(path,'/opt/reestr/storage/ersi-gbo')
+   kind='referenced' if key in refs else 'not_in_current_business_references'
+   totals[kind]['files']+=1;totals[kind]['bytes']+=st.st_size
+   if kind!='referenced' and datetime.datetime.now().timestamp()-st.st_mtime>86400:
+    totals['not_referenced_older_than_24h']['files']+=1;totals['not_referenced_older_than_24h']['bytes']+=st.st_size
+ emit('draft_reference_check',dict(totals))
+else:emit('draft_reference_error',p.stderr[:1000])
+command('old_release_config_references',['sh','-c',"grep -R -l -- '/opt/reestr/releases/20261114T120752Z-03a7b99ff73f' /etc/nginx /etc/systemd/system 2>/dev/null || true"])
