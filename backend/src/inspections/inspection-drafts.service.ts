@@ -7,7 +7,7 @@ import {isInspectorSubject} from '../identity/identity-policy';
 import {UploadedInspectionFile} from './inspections.service';
 import {PhotoModerationService} from '../photo-moderation/photo-moderation.service';
 const uuid=/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
-const allowed=new Set(('screen organizationId inspectionCertificateNumber ownerId ownerName ownerPhone ownerAddress ownerKind inspectionIssuedAt vehiclePlate vehicleVin vehicleMakeModel vehicleYear vehicleColor cylinderNumber secondCylinderNumber cylinderMaker cylinderVolume cylinderProductionDate cylinderFuel reducerName controlUnitName cylinderShape draftVehicleId draftInspectionId cylinderPhotoName vehiclePhotoName techPassportPhotoName documentFileName usesTwoCylinders cylinderPhotoUploaded vehiclePhotoUploaded techPassportPhotoUploaded protectedInspectionPhotosLocked secondCylinderValues packageDocumentNames packageDocumentUploaded photoReviewNotices cylinderPhotoPosition vehiclePhotoPosition techPassportPhotoPosition packageDocumentPositions localDraftId').split(' '));
+const allowed=new Set(('screen correctionReturnStep organizationId inspectionCertificateNumber ownerId ownerName ownerPhone ownerAddress ownerKind inspectionIssuedAt vehiclePlate vehicleVin vehicleMakeModel vehicleYear vehicleColor cylinderNumber secondCylinderNumber cylinderMaker cylinderVolume cylinderProductionDate cylinderFuel reducerName controlUnitName cylinderShape draftVehicleId draftInspectionId cylinderPhotoName vehiclePhotoName techPassportPhotoName documentFileName usesTwoCylinders cylinderPhotoUploaded vehiclePhotoUploaded techPassportPhotoUploaded protectedInspectionPhotosLocked secondCylinderValues packageDocumentNames packageDocumentUploaded photoReviewNotices cylinderPhotoPosition vehiclePhotoPosition techPassportPhotoPosition packageDocumentPositions localDraftId').split(' '));
 const types=new Set(('primary_cylinder primary_vehicle primary_tech cylinder_label_2 tech_passport_back applicant_application applicant_questionnaire gas_work_record cylinder_work_record gas_inspection_report cylinder_inspection_report cylinder_work_record_2 cylinder_inspection_report_2 certificate_document certificate_document_2').split(' '));
 export const draftPhotoType=(type:string)=>({primary_cylinder:'cylinder_label',primary_vehicle:'vehicle_photo',primary_tech:'tech_passport'}[type]??type);
 type DraftFile={objectKey:string;name:string;checksum:string;mime:string};
@@ -28,6 +28,7 @@ export class InspectionDraftsService {
   if(!value||typeof value!=='object'||Array.isArray(value)||Buffer.byteLength(JSON.stringify(value))>150000)throw new BadRequestException('Недопустимые данные черновика');
   const f=value as Record<string,any>;
   if(!Number.isInteger(f.screen)||f.screen<15||f.screen>23)throw new BadRequestException('Недопустимый шаг черновика');
+  if(f.correctionReturnStep!=null&&(!Number.isInteger(f.correctionReturnStep)||f.correctionReturnStep<16||f.correctionReturnStep>23))throw new BadRequestException('Недопустимый шаг черновика');
   if(Object.keys(f).some(k=>!allowed.has(k)))throw new BadRequestException('Неизвестное поле черновика');
   return {...f,organizationId,localDraftId:id};
  }

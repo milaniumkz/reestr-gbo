@@ -39,6 +39,7 @@ AppRepositories repositories({
   String user = 'inspector',
   bool verified = true,
   String draftStatus = 'draft',
+  bool listBusinessDraft = false,
 }) => AppRepositories(
   api: ApiClient(
     baseUrl: 'https://example.test',
@@ -76,6 +77,24 @@ AppRepositories repositories({
                   'user': {'id': user},
                 },
               ],
+            },
+          ],
+        };
+      }
+      if (listBusinessDraft && p == '/inspections') {
+        json = {
+          'items': [
+            {
+              'id': 'existing',
+              'status': draftStatus,
+              'certificateNumber': '777',
+              'organization': {'id': 'org', 'name': 'Test IO'},
+              'vehicle': {
+                'id': 'vehicle',
+                'plateNumber': 'OLD777',
+                'vin': 'OLDVIN',
+              },
+              'cylinder': {},
             },
           ],
         };

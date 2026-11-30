@@ -44,6 +44,19 @@ InspectionRecoverySnapshot seed(
         for (final type in docs) type: original,
       },
 );
+
+class ListedRecovery extends MemoryRecovery {
+  @override
+  Future<List<InspectionRecoveryDraft>> list(String owner) async => [
+    if (entries[owner] case final snapshot?)
+      InspectionRecoveryDraft(
+        id: 'private-id',
+        fields: snapshot.fields,
+        savedAt: '2026-11-30T01:00:00Z',
+      ),
+  ];
+}
+
 void main() {
   setUpAll(loadTestFonts);
   setUp(
@@ -94,6 +107,106 @@ void main() {
     await t.tap(button);
     await t.pump(const Duration(milliseconds: 450));
     await t.pumpAndSettle();
+  }
+
+  testWidgets('opening the business draft preserves its newer private form', (
+    t,
+  ) async {
+    final saved = seed(
+      17,
+      fields: {
+        'localDraftId': 'private-id',
+        'draftInspectionId': 'existing',
+        'vehiclePlate': 'NEW777',
+        'vehicleVin': 'NEWVIN',
+        'cylinderMaker': 'NEW FACTORY',
+      },
+    );
+    final store = ListedRecovery()..entries['inspector'] = saved;
+    await t.pumpWidget(
+      MaterialApp(
+        home: ErsiDemo(
+          repositories: repositories(
+            listBusinessDraft: true,
+            draftStatus: 'rejected',
+          ),
+          recoveryStore: store,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await dismissNotice(t);
+    await t.tap(find.text('Главная').last);
+    await t.pumpAndSettle();
+    final row = find.text('OLD777').first;
+    await t.ensureVisible(row);
+    await t.tap(row);
+    await t.pumpAndSettle();
+    final restored = store.entries['inspector']!;
+    expect(restored.fields['screen'], 17);
+    expect(restored.fields['ownerName'], 'SYNTHETIC OWNER');
+    expect(restored.fields['vehicleVin'], 'NEWVIN');
+    expect(restored.fields['cylinderMaker'], 'NEW FACTORY');
+    expect(restored.files, saved.files);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  for (final restart in [false, true]) {
+    testWidgets(
+      'one VIN correction retains all fields and originals, restart=$restart',
+      (t) async {
+        final store = await open(
+          t,
+          seed(
+            23,
+            fields: {
+              'vehiclePlate': '777AAA01',
+              'vehicleVin': '',
+              'vehicleMakeModel': 'SAVED MODEL',
+              'vehicleYear': '2020',
+              'cylinderShape': 'Цилиндрический',
+              'cylinderVolume': '80',
+              'cylinderMaker': 'SAVED FACTORY',
+              'cylinderFuel': 'СНГ',
+              'cylinderProductionDate': '2020-01-01',
+              'reducerName': 'SAVED REDUCER',
+              'controlUnitName': 'SAVED ECU',
+            },
+          ),
+        );
+        await forward(t, 'Завершить заполнение');
+        await forward(t, 'Отправить в отдел качества');
+        expect(store.entries['inspector']!.fields['screen'], 16);
+        expect(store.entries['inspector']!.fields['correctionReturnStep'], 23);
+        final before = store.entries['inspector']!;
+        if (restart) {
+          await t.pumpWidget(const SizedBox());
+          await t.pumpWidget(
+            MaterialApp(
+              home: ErsiDemo(
+                repositories: repositories(),
+                recoveryStore: store,
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+        }
+        await dismissNotice(t);
+        await t.enterText(find.byType(TextField).at(1), 'VIN12345678901234');
+        await forward(t, 'Продолжить');
+        final after = store.entries['inspector']!;
+        expect(after.fields['screen'], 23);
+        expect(after.fields['vehicleVin'], 'VIN12345678901234');
+        for (final e in before.fields.entries) {
+          if (['screen', 'correctionReturnStep', 'vehicleVin'].contains(e.key)) {
+            continue;
+          }
+          expect(after.fields[e.key], e.value, reason: e.key);
+        }
+        expect(after.files, before.files);
+        await t.pumpWidget(const SizedBox());
+      },
+    );
   }
 
   for (final starting in [19, 23]) {
