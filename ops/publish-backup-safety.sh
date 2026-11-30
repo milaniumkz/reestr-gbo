@@ -8,6 +8,7 @@ ssh "$server" "bash -s -- '$staged'" <<'REMOTE'
 set -euo pipefail
 staged="$1"
 bash -n "$staged"
+APP_DIR=/opt/reestr/app BACKUP_SCOPE=database bash "$staged"
 # Protect against a concurrent nightly backup. This update changes scripts only.
 exec 9>/run/lock/reestr-backup.lock
 flock -n 9
