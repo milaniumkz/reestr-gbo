@@ -18,6 +18,7 @@ function fixture(){
  return {service,db,storage,moderation,fields,blobs,setRole:(v:string)=>{role=v},setMember:(v:boolean)=>{member=v},create:()=>service.save(actor,id,{organizationId:org,version:0,fields})};
 }
 describe('Private server inspection drafts',()=>{
+ it('retains the correction destination and unrelated fields across saved edits',async()=>{const f=fixture();await f.create();const fields={...f.fields,screen:16,correctionReturnStep:23,ownerName:'unchanged owner',vehicleVin:'CORRECTED'};const saved=await f.service.save(actor,id,{organizationId:org,version:1,fields});expect(saved.fields).toMatchObject(fields);});
  it('hides a confirmed delivery from the draft list without deleting private data',async()=>{
   const f=fixture();const linked='33333333-3333-4333-8333-333333333333';
   await f.service.save(actor,id,{organizationId:org,version:0,fields:{...f.fields,draftInspectionId:linked}});

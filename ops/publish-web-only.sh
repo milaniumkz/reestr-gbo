@@ -21,7 +21,8 @@ backup_script="$1/backup.sh"
 commit="$2"
 web=/opt/reestr/app/build/web
 # A frontend-only update does not modify DB/storage. Reuse a recent complete
-# full backup when available, and always create a fresh exact web rollback below.
+# full backup when available. Otherwise take a database checkpoint: frontend
+# publication never changes storage. Always archive the exact previous web below.
 recent_backup=$(python3 - <<'PYBACKUP'
 from pathlib import Path
 from datetime import datetime,timezone
@@ -39,7 +40,8 @@ PYBACKUP
 if [[ -n "$recent_backup" ]] && pg_restore --list "$recent_backup/postgres.dump" >/dev/null && gzip -t "$recent_backup/storage.tar.gz"; then
   echo "Reusing verified recent full backup for frontend-only publication: $recent_backup"
 else
-  APP_DIR=/opt/reestr/app bash "$backup_script"
+  APP_DIR=/opt/reestr/app BACKUP_SCOPE=database bash "$backup_script"
+  echo "Database checkpoint created; existing full snapshots and user storage preserved"
 fi
 # Keep an exact frontend rollback snapshot and the existing APK checksum.
 archive="/opt/reestr/backups/web-$(date -u +%Y%m%dT%H%M%SZ)-${commit:0:12}.tar.gz"

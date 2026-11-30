@@ -535,6 +535,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _remoteDraftQueue = Future.value();
   bool _draftConflict = false;
   bool _openingDraft = false;
+  int? _correctionReturnStep;
   bool _lastDraftLocalSaveOk = true;
 
   bool get _canRecover =>
@@ -814,6 +815,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _fullySyncedDraftIds.clear();
     _draftConflict = false;
     _openingDraft = false;
+    _correctionReturnStep = null;
   }
 
   void _onSessionInvalidated() {
@@ -853,6 +855,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           'inspectionCertificateNumber': inspectionCertificateNumber,
           'ownerId': ownerId,
           'ownerName': ownerName,
+          'correctionReturnStep': _correctionReturnStep,
           'ownerPhone': ownerPhone,
           'ownerAddress': ownerAddress,
           'ownerKind': ownerKind,
@@ -1269,6 +1272,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       setState(() {
         _localDraftId = f['localDraftId'] as String?;
         _lastDraftStep = target;
+        final correction = f['correctionReturnStep'];
+        _correctionReturnStep =
+            correction is int && correction > target && correction <= 23
+            ? correction
+            : null;
         _recoveryCompleted = false;
         _draftConflict = false;
         if (_localDraftId != null) {
@@ -2909,6 +2917,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       setState(() {
         _localDraftId = null;
         _lastDraftStep = 15;
+        _correctionReturnStep = null;
         _recoveryCompleted = false;
         _draftConflict = false;
         _history.removeWhere((step) => step >= 15 && step <= 23);
@@ -3107,6 +3116,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     // A conflicting number is not a missing form field. Keep the filled review.
     if (message.toLowerCase().contains('с таким номером')) return;
     final lower = message.toLowerCase();
+    if (screen == 23) _correctionReturnStep = 23;
     if (lower.contains('бирк')) {
       go(18);
       return;
@@ -3489,6 +3499,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
     _localDraftId = newInspectionDraftId();
     _lastDraftStep = 15;
+    _correctionReturnStep = null;
     _draftConflict = false;
     _recoveryCompleted = false;
     setState(() {
@@ -3602,7 +3613,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
 
   void go(int index) {
     if (_checkingSelectedFile || _openingDraft) return;
-    final requested = index.clamp(0, 40);
+    final requested =
+        _correctionReturnStep != null &&
+            screen >= 15 &&
+            screen < 23 &&
+            index == screen + 1
+        ? _correctionReturnStep!
+        : index.clamp(0, 40);
     final target = passwordChangeToken != null && requested >= 4
         ? 3
         : sessionNotice.isNotEmpty &&
@@ -3635,7 +3652,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     setState(() {
       _history.add(screen);
       screen = target;
+      if (target == _correctionReturnStep) _correctionReturnStep = null;
     });
+    if (target >= 15 && target <= 23) {
+      unawaited(_persistInspectionRecovery());
+    }
   }
 
   bool _isAuthScreen(int index) => index >= 0 && index <= 3;
@@ -3704,6 +3725,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _openInspectionDetail(InspectionSummary inspection) async {
     if (!_isQualityControl &&
         (inspection.status == 'draft' || inspection.status == 'rejected')) {
+      // The private form may contain newer fields and original files that a
+      // failed submission has not yet copied into the business record.
+      final owner = currentUser?.id;
+      await _loadSavedDrafts();
+      if (!mounted || currentUser?.id != owner) return;
+      final matching = _savedDrafts
+          .where((draft) => draft.fields['draftInspectionId'] == inspection.id)
+          .toList();
+      if (matching.isNotEmpty) {
+        await _resumeSavedDraft(matching.first);
+        return;
+      }
       await _continueInspectionDraft(
         inspection,
         forceDataStep: inspection.status == 'rejected',
@@ -3756,6 +3789,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
     _localDraftId = newInspectionDraftId();
     _lastDraftStep = 15;
+    _correctionReturnStep = null;
     _draftConflict = false;
     _recoveryCompleted = false;
     _openingDraft = true;
