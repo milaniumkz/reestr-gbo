@@ -15,7 +15,7 @@ case "$OPERATION" in
     ssh "$SERVER" 'df -h /; df -i /; du -h --max-depth=1 /opt/reestr/backups /var/log /tmp /root/.cache /opt/reestr/releases 2>/dev/null | sort -h | tail -n 35; echo BACKEND_ERRORS; tail -n 35 /var/log/reestr/backend-error.log; echo BACKUP_SERVICE; systemctl is-active reestr-backup || true; echo BACKUP_FILES; find /opt/reestr/backups -maxdepth 2 -type f -printf "%p %s\n" | tail -n 45'
     ;;
   restart)
-    ssh "$SERVER" "systemctl restart reestr-backend reestr-admin && systemctl reload nginx && curl -fsS http://127.0.0.1:3000/api/v1/health"
+    ssh "$SERVER" 'bash -s' < ops/recover-backup-disk.sh
     ;;
   rollback)
     ssh "$SERVER" "set -euo pipefail; previous=\$(ls -1dt /opt/reestr/releases/* 2>/dev/null | sed -n '2p'); test -n \"\$previous\"; rsync -a --delete \"\$previous/backend/\" '${APP_DIR}/backend/'; rsync -a --delete \"\$previous/admin/\" '${APP_DIR}/admin/'; rsync -a --delete \"\$previous/ops/\" '${APP_DIR}/ops/'; rsync -a --delete \"\$previous/build/web/\" '${APP_DIR}/build/web/'; systemctl restart reestr-backend reestr-admin; systemctl reload nginx; echo \"Rolled back to \$previous\""
