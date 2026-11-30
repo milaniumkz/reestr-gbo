@@ -29,6 +29,30 @@ mkdir -p "$target"
 pg_dump "${DATABASE_URL%%\?*}" --format=custom --no-owner --no-acl --file "$target/postgres.dump"
 
 storage_root="${LOCAL_STORAGE_PATH:-/opt/reestr/storage}"
+# A third full archive must not consume the application's operating reserve.
+# Keep both completed snapshots; fail before tar if another one cannot fit.
+if [[ "$BACKUP_SCOPE" == full ]]; then
+  storage_bytes=0
+  if [[ -d "$storage_root" ]]; then storage_bytes="$(du -sb "$storage_root" | cut -f1)"; fi
+  available_bytes="$(df -PB1 "$BACKUP_DIR" | awk 'NR==2 {print $4}')"
+  headroom_bytes="${BACKUP_HEADROOM_BYTES:-2147483648}"
+  [[ "$headroom_bytes" =~ ^[0-9]+$ ]]
+  required_bytes=$((storage_bytes + headroom_bytes + storage_bytes / 100 + 1048576))
+  if (( available_bytes < required_bytes )); then
+    echo "Insufficient backup space: available=$available_bytes required=$required_bytes; completed snapshots preserved" >&2
+    exit 1
+  fi
+fi
+file_list=''
+cleanup_backup() {
+  local status=$?
+  if [[ -n "$file_list" ]]; then rm -f -- "$file_list"; fi
+  if [[ "$BACKUP_SCOPE" == full && ! -f "$target/manifest.json" ]]; then
+    rm -f -- "$target/storage.tar.gz"
+  fi
+  return "$status"
+}
+trap cleanup_backup EXIT
 if [[ "$BACKUP_SCOPE" == database ]]; then
   : # Policy/session operations change PostgreSQL only; existing full backups remain intact.
 elif [[ -d "$storage_root" ]]; then
@@ -36,12 +60,10 @@ elif [[ -d "$storage_root" ]]; then
   # database snapshot. Avoid recursive directory reads while uploads add files,
   # but still fail if a listed object disappears, cannot be read or changes.
   file_list="$(mktemp "$target/.storage-files.XXXXXX")"
-  trap 'rm -f "$file_list"' EXIT
   (cd "$storage_root" && find . -print0) > "$file_list"
   tar -C "$storage_root" --no-recursion --null --verbatim-files-from \
     --files-from "$file_list" -czf "$target/storage.tar.gz"
   rm -f "$file_list"
-  trap - EXIT
 else
   tar -czf "$target/storage.tar.gz" --files-from /dev/null
 fi

@@ -53,6 +53,21 @@ class LiveBackupTest(unittest.TestCase):
                 self.assertEqual(archive.extractfile('./inspections/-strange\nname.txt').read(),b'original with a special name')
                 self.assertTrue(archive.getmember('./empty').isdir())
 
+    def test_insufficient_space_preserves_existing_snapshots_and_never_starts_storage_archive(self):
+        with tempfile.TemporaryDirectory() as work:
+            _, backups, _, env = self.fixture(Path(work))
+            previous = backups / '20261129T000000Z'
+            previous.mkdir()
+            (previous / 'storage.tar.gz').write_bytes(b'existing archive')
+            env['BACKUP_HEADROOM_BYTES'] = str(2**60)
+            result = subprocess.run(['bash',str(SCRIPT)],env=env,capture_output=True,text=True,timeout=30)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('Insufficient backup space',result.stderr)
+            self.assertEqual((previous / 'storage.tar.gz').read_bytes(), b'existing archive')
+            self.assertEqual(list(backups.glob('*/storage.tar.gz')), [previous / 'storage.tar.gz'])
+            self.assertFalse(list(backups.glob('*/manifest.json')))
+            self.assertFalse((backups / 'prune-called').exists())
+
     def test_changing_file_contents_still_fail_without_a_complete_manifest(self):
         with tempfile.TemporaryDirectory() as work:
             storage, backups, _, env = self.fixture(Path(work))
@@ -71,6 +86,7 @@ class LiveBackupTest(unittest.TestCase):
             self.assertNotEqual(result.returncode,0)
             self.assertIn('file changed as we read it',result.stderr)
             self.assertFalse(list(backups.glob('*/manifest.json')))
+            self.assertFalse(list(backups.glob('*/storage.tar.gz')))
             self.assertFalse((backups / 'prune-called').exists())
 
 if __name__ == '__main__':
