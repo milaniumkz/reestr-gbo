@@ -1,11 +1,23 @@
 // ignore_for_file: avoid_web_libraries_in_flutter, deprecated_member_use
 
 import 'dart:html' as html;
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:geolocator/geolocator.dart';
 
-Future<Position?> requestBrowserPosition() async {
+@JS('navigator.permissions.query')
+external JSPromise<JSObject> _locationPermission(JSObject options);
+
+Future<Position?> requestBrowserPosition({bool allowPrompt = true}) async {
   try {
+    if (!allowPrompt) {
+      final options = JSObject()..setProperty('name'.toJS, 'geolocation'.toJS);
+      final permission = await _locationPermission(options).toDart;
+      if (permission.getProperty<JSString>('state'.toJS).toDart != 'granted') {
+        return null;
+      }
+    }
     final geoPosition = await html.window.navigator.geolocation
         .getCurrentPosition(
           enableHighAccuracy: true,

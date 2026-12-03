@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'identity/inspector_identity_page.dart';
-import 'widgets/inspection_address_gate.dart';
+import 'data/inspection_location_session.dart';
 import 'widgets/quality_certificate_uploads.dart';
 import 'widgets/certificate_number_availability.dart';
 import 'widgets/inspection_destination_dialog.dart';
@@ -445,17 +445,17 @@ String _roleLabelFromCode(String roleCode) {
   };
 }
 
-Future<Position?> _tryCurrentPosition() async {
+Future<Position?> _tryCurrentPosition({bool allowPrompt = true}) async {
   try {
     if (kIsWeb) {
-      return await requestBrowserPosition();
+      return await requestBrowserPosition(allowPrompt: allowPrompt);
     }
     if (!kIsWeb) {
       final enabled = await Geolocator.isLocationServiceEnabled();
       if (!enabled) return null;
     }
     var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
+    if (permission == LocationPermission.denied && allowPrompt) {
       permission = await Geolocator.requestPermission();
     }
     if (permission == LocationPermission.denied ||
@@ -817,6 +817,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _draftConflict = false;
     _openingDraft = false;
     _correctionReturnStep = null;
+    _inspectionLocation = _newInspectionLocation();
   }
 
   void _onSessionInvalidated() {
@@ -857,6 +858,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           'ownerId': ownerId,
           'ownerName': ownerName,
           'correctionReturnStep': _correctionReturnStep,
+          'inspectionPosition': _inspectionLocation.position?.toJson(),
+          'inspectionAddress': _inspectionLocation.address,
           'ownerPhone': ownerPhone,
           'ownerAddress': ownerAddress,
           'ownerKind': ownerKind,
@@ -1304,6 +1307,14 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       Position? position(dynamic data) =>
           data is Map ? Position.fromMap(data) : null;
       final restoredFiles = saved.files;
+      _inspectionLocation = _newInspectionLocation()
+        ..position = position(f['inspectionPosition'])
+        ..address = f['inspectionAddress'] as String? ?? '';
+      if (detail != null) _adoptSavedInspectionLocation(detail);
+      _inspectionLocation.position ??=
+          position(f['cylinderPhotoPosition']) ??
+          position(f['vehiclePhotoPosition']) ??
+          position(f['techPassportPhotoPosition']);
       setWebUpdateBusy('screen', true);
       setState(() {
         _localDraftId = f['localDraftId'] as String?;
@@ -1438,6 +1449,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         apiState =
             'Незавершённая инспекция восстановлена. Продолжайте с сохранённого шага.';
       });
+      unawaited(_warmInspectionLocation());
       return true;
     } catch (_) {
       return false;
@@ -1643,42 +1655,100 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
+  InspectionLocationSession _newInspectionLocation() =>
+      InspectionLocationSession(
+        locate: (allowPrompt) => _tryCurrentPosition(allowPrompt: allowPrompt),
+        resolve: (point) => repositories.inspections.resolveInspectionAddress(
+          point.latitude,
+          point.longitude,
+        ),
+      );
+  late InspectionLocationSession _inspectionLocation = _newInspectionLocation();
+
+  Future<void> _warmInspectionLocation({bool allowPrompt = false}) async {
+    final location = _inspectionLocation;
+    final owner = currentUser?.id;
+    final id = _localDraftId;
+    try {
+      await location.ready(allowPrompt: allowPrompt);
+      if (mounted &&
+          currentUser?.id == owner &&
+          _localDraftId == id &&
+          identical(location, _inspectionLocation)) {
+        await _persistInspectionRecovery(immediateRemote: true);
+      }
+    } catch (_) {
+      /* The form remains editable; Continue shows any failure. */
+    }
+  }
+
   Future<Position> _bestInspectionPosition() async {
-    final live = await _tryCurrentPosition();
-    if (live != null) return live;
-
-    throw StateError(
-      kIsWeb
-          ? 'Не удалось определить место инспекции. Включите геолокацию и разрешите сайту доступ к местоположению через значок слева от адреса сайта. Если она включена, выключите и снова включите геолокацию, затем повторите отправку.'
-          : 'Не удалось определить место инспекции. Включите геолокацию и разрешите приложению доступ к местоположению. Если она включена, выключите и снова включите геолокацию, затем повторите отправку.',
-    );
+    final point = await _inspectionLocation.point();
+    if (point != null) return point;
+    throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
   }
 
-  Future<Position?> _confirmCurrentInspectionAddress() async {
-    Position? resolvedPosition;
-    final confirmed = await confirmInspectionAddress(
-      context,
-      resolve: () async {
-        final position = await _bestInspectionPosition();
-        final address = await repositories.inspections.resolveInspectionAddress(
-          position.latitude,
-          position.longitude,
-        );
-        resolvedPosition = position;
-        return address;
-      },
-    );
-    return confirmed ? resolvedPosition : null;
+  Future<Position?> _ensureCurrentInspectionLocation({
+    bool allowPrompt = false,
+  }) => _inspectionLocation.ready(allowPrompt: allowPrompt, retry: allowPrompt);
+
+  void _adoptSavedInspectionLocation(InspectionSummary detail) {
+    if (_inspectionLocation.position == null &&
+        detail.inspectionLat != null &&
+        detail.inspectionLng != null) {
+      _inspectionLocation.position = Position(
+        latitude: detail.inspectionLat!,
+        longitude: detail.inspectionLng!,
+        timestamp: DateTime.tryParse(detail.createdAt) ?? DateTime.now(),
+        accuracy: 0,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 0,
+        speed: 0,
+        speedAccuracy: 0,
+      );
+    }
+    if (!InspectionLocationSession.validAddress(_inspectionLocation.address) &&
+        InspectionLocationSession.validAddress(detail.inspectionAddress)) {
+      _inspectionLocation.address = detail.inspectionAddress;
+    }
   }
 
-  Future<bool> _confirmSavedInspectionAddress() async {
+  Future<bool> _ensureSavedInspectionAddress() async {
     if (AppEnvironment.isDemo) return true;
     final id = draftInspectionId;
     if (id == null) return true;
-    return confirmInspectionAddress(
-      context,
-      resolve: () => repositories.inspections.resolveSavedInspectionAddress(id),
-    );
+    if (_inspectionLocation.position != null &&
+        InspectionLocationSession.validAddress(_inspectionLocation.address)) {
+      return true;
+    }
+    final location = _inspectionLocation;
+    final owner = currentUser?.id;
+    final detail = selectedInspection?.id == id
+        ? selectedInspection!
+        : await repositories.inspections.detail(id);
+    if (!mounted ||
+        currentUser?.id != owner ||
+        !identical(location, _inspectionLocation)) {
+      return false;
+    }
+    _adoptSavedInspectionLocation(detail);
+    if (InspectionLocationSession.validAddress(_inspectionLocation.address)) {
+      return true;
+    }
+    final address = await repositories.inspections
+        .resolveSavedInspectionAddress(id);
+    if (!InspectionLocationSession.validAddress(address)) {
+      throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
+    }
+    if (!mounted ||
+        currentUser?.id != owner ||
+        !identical(location, _inspectionLocation)) {
+      return false;
+    }
+    location.address = address;
+    return true;
   }
 
   bool get _isInspectionManager {
@@ -2567,17 +2637,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
-  final _photoLocations = Expando<Future<Position?>>();
-
   void _finishPhotoLocation(String type, List<int> bytes) {
     final owner = currentUser?.id;
     final draft = draftInspectionId;
-    final pending = _photoLocations[bytes] ??= _tryCurrentPosition();
+    final localId = _localDraftId;
+    final pending = _inspectionLocation.point();
     unawaited(
       pending.then((position) {
         if (!mounted ||
             currentUser?.id != owner ||
-            draftInspectionId != draft) {
+            draftInspectionId != draft ||
+            _localDraftId != localId) {
           return;
         }
         final same = switch (type) {
@@ -2600,10 +2670,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
               type: position,
             };
           }
-          if (position == null) {
-            apiState =
-                'Фото выбрано. Геолокация недоступна. Включите её и разрешите доступ к местоположению перед отправкой инспекции.';
-          }
         });
       }),
     );
@@ -2621,7 +2687,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       _checkingSelectedFile = true;
       apiState = 'Проверка файла: $label';
     });
-    _photoLocations[file.bytes] ??= _tryCurrentPosition();
     try {
       final checked = await repositories.inspections.checkPhoto(
         type: type,
@@ -2790,7 +2855,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       throw StateError('Заполните: ${missing.join(', ')}');
     }
     if (_editingQualityInspection) {
-      if (!await _confirmSavedInspectionAddress()) {
+      if (!await _ensureSavedInspectionAddress()) {
         throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
       }
       final parts = vehicleMakeModel.trim().split(RegExp(r'\s+'));
@@ -2839,13 +2904,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       return detail.id;
     }
     final organizationId = await _inspectionOrganizationId();
-    final position = draftInspectionId == null && !AppEnvironment.isDemo
-        ? await _confirmCurrentInspectionAddress()
-        : await _bestInspectionPosition();
-    if (position == null) {
+    if (draftInspectionId != null && !await _ensureSavedInspectionAddress()) {
       throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
     }
-    if (draftInspectionId != null && !await _confirmSavedInspectionAddress()) {
+    final position = !AppEnvironment.isDemo
+        ? await _ensureCurrentInspectionLocation()
+        : await _bestInspectionPosition();
+    if (position == null) {
       throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
     }
     final certificateNumber = _normalizeCertificateNumber(
@@ -3234,7 +3299,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
               'Проверка техпаспорта: распознавание документа и данных автомобиля',
         );
       }
-      final resolvedPosition = position ?? await _photoLocations[bytes];
+      final resolvedPosition = position ?? await _inspectionLocation.point();
       final draftType = kind == 'cylinder'
           ? 'primary_cylinder'
           : kind == 'vehicle'
@@ -3297,7 +3362,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (packageDocumentUploaded[entry.key] == true) continue;
       final position =
           packageDocumentPositions[entry.key] ??
-          await _photoLocations[entry.value];
+          await _inspectionLocation.point();
       if (_localDraftId != null &&
           _hasSyncedDraftFile(entry.key, entry.value)) {
         await repositories.inspections.attachDraftFile(
@@ -3414,10 +3479,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     final inspectionId = draftInspectionId;
     final vin = vehicleVin;
     final bin = authBin.trim();
+    final location = _inspectionLocation;
     bool stillCurrent() =>
         mounted &&
         screen == 15 &&
         currentUser?.id == userId &&
+        identical(location, _inspectionLocation) &&
         draftInspectionId == inspectionId &&
         vehicleVin == vin &&
         authBin.trim() == bin &&
@@ -3444,9 +3511,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       if (!AppEnvironment.isDemo) {
         if (draftInspectionId != null) {
-          if (!await _confirmSavedInspectionAddress()) return;
-        } else if (await _confirmCurrentInspectionAddress() == null) {
-          return;
+          if (!await _ensureSavedInspectionAddress()) return;
+        }
+        if (await _ensureCurrentInspectionLocation(allowPrompt: true) == null) {
+          throw StateError(
+            'Адрес инспекции не определился. Продолжить нельзя.',
+          );
         }
       }
       if (!stillCurrent()) return;
@@ -3457,6 +3527,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (stillCurrent()) {
         setState(
           () => apiState = error is ApiException
+              ? error.message
+              : error is StateError
               ? error.message
               : 'Ошибка проверки номера',
         );
@@ -3534,6 +3606,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _localDraftId = newInspectionDraftId();
     _lastDraftStep = 15;
     _correctionReturnStep = null;
+    _inspectionLocation = _newInspectionLocation();
     _draftConflict = false;
     _recoveryCompleted = false;
     setState(() {
@@ -3582,6 +3655,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       protectedInspectionPhotosLocked = false;
     });
     go(15);
+    unawaited(_warmInspectionLocation(allowPrompt: true));
   }
 
   String get _roleCode {
@@ -3824,6 +3898,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _localDraftId = newInspectionDraftId();
     _lastDraftStep = 15;
     _correctionReturnStep = null;
+    _inspectionLocation = _newInspectionLocation();
     _draftConflict = false;
     _recoveryCompleted = false;
     _openingDraft = true;
@@ -3859,6 +3934,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         packageDocumentBytes = {};
         packageDocumentPositions = {};
         selectedInspection = detail;
+        _adoptSavedInspectionLocation(detail);
         draftInspectionId = detail.id;
         draftVehicleId = detail.vehicleId.isEmpty ? null : detail.vehicleId;
         inspectionCertificateNumber = detail.certificateNumber;
@@ -3918,6 +3994,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       } else {
         go(23);
       }
+      unawaited(_warmInspectionLocation());
     } catch (_) {
       if (mounted && currentUser?.id == owner) {
         setState(() => apiState = 'Ошибка открытия черновика');

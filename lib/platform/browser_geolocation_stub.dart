@@ -1,3 +1,4 @@
 import 'package:geolocator/geolocator.dart';
 
-Future<Position?> requestBrowserPosition() async => null;
+Future<Position?> requestBrowserPosition({bool allowPrompt = true}) async =>
+    null;
