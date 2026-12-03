@@ -1,0 +1,266 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:reestr_ts_demo/data/api_client.dart';
+import 'package:reestr_ts_demo/data/draft_write_recovery.dart';
+
+void main() {
+  const fields = {
+    'screen': 19,
+    'localDraftId': 'draft',
+    'organizationId': 'org',
+    'ownerName': 'SAVED OWNER',
+    'vehicleVin': 'VIN',
+  };
+  Map<String, dynamic> row({
+    int version = 2,
+    Map<String, dynamic>? data,
+    Map<String, dynamic> files = const {},
+    String owner = 'inspector',
+  }) => {
+    'id': 'draft',
+    'userId': owner,
+    'organizationId': 'org',
+    'version': version,
+    'fields': data ?? fields,
+    'files': files,
+  };
+  const conflict = ApiException(409, 'conflict');
+  const unavailable = ApiException(503, 'response lost');
+  test(
+    'accepts JSON numeric normalization in unchanged GPS positions',
+    () async {
+      final data = {
+        ...fields,
+        'vehiclePhotoPosition': {'latitude': 51.0, 'accuracy': 4.0},
+      };
+      final result = await recoverDraftWrite(
+        write: (v) async => row(
+          data: {
+            ...fields,
+            'vehiclePhotoPosition': {'latitude': 51, 'accuracy': 4},
+          },
+        ),
+        read: () async => throw StateError('unexpected read'),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: data,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      );
+      expect(result['version'], 2);
+    },
+  );
+  for (final failure in [conflict, unavailable]) {
+    test(
+      'confirms a committed form after ${failure.statusCode} without another write',
+      () async {
+        var writes = 0;
+        final result = await recoverDraftWrite(
+          write: (v) async {
+            writes++;
+            throw failure;
+          },
+          read: () async => row(),
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: fields,
+          photoChecksums: {},
+          knownPhotoChecksums: {},
+        );
+        expect(result['version'], 2);
+        expect(writes, 1);
+      },
+    );
+  }
+  test(
+    'confirms an uploaded original by checksum after a lost reply',
+    () async {
+      var writes = 0;
+      final result = await recoverDraftWrite(
+        write: (v) async {
+          writes++;
+          throw unavailable;
+        },
+        read: () async => row(
+          files: {
+            'primary_vehicle': {'checksum': 'original'},
+          },
+        ),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoType: 'primary_vehicle',
+        photoChecksums: {'primary_vehicle': 'original'},
+        knownPhotoChecksums: {},
+      );
+      expect(result['version'], 2);
+      expect(writes, 1);
+    },
+  );
+  test(
+    'retries a stale checkpoint once without changing business fields',
+    () async {
+      final versions = <int>[];
+      final result = await recoverDraftWrite(
+        write: (v) async {
+          versions.add(v);
+          if (v == 1) throw conflict;
+          return row(version: 3);
+        },
+        read: () async => row(data: {...fields, 'screen': 18}),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      );
+      expect(result['version'], 3);
+      expect(versions, [1, 2]);
+    },
+  );
+  test('rebases a new local edit only against the acknowledged form', () async {
+    final versions = <int>[];
+    final base = {...fields, 'ownerName': 'OLD OWNER'};
+    await recoverDraftWrite(
+      write: (v) async {
+        versions.add(v);
+        if (v == 1) throw conflict;
+        return row(version: 3);
+      },
+      read: () async => row(data: base),
+      knownFields: base,
+      id: 'draft',
+      owner: 'inspector',
+      organizationId: 'org',
+      version: 1,
+      fields: fields,
+      photoChecksums: {},
+      knownPhotoChecksums: {},
+    );
+    expect(versions, [1, 2]);
+  });
+  test('retries photo upload only while remote content is known', () async {
+    final versions = <int>[];
+    await recoverDraftWrite(
+      write: (v) async {
+        versions.add(v);
+        if (v == 1) throw conflict;
+        return row(
+          version: 3,
+          files: {
+            'primary_vehicle': {'checksum': 'new'},
+          },
+        );
+      },
+      read: () async => row(
+        files: {
+          'primary_vehicle': {'checksum': 'old'},
+        },
+      ),
+      id: 'draft',
+      owner: 'inspector',
+      organizationId: 'org',
+      version: 1,
+      fields: fields,
+      photoType: 'primary_vehicle',
+      photoChecksums: {'primary_vehicle': 'new'},
+      knownPhotoChecksums: {'primary_vehicle': 'old'},
+    );
+    expect(versions, [1, 2]);
+  });
+  for (final mode in [
+    'different-fields',
+    'different-photo',
+    'unknown-photo',
+    'removed-photo',
+    'wrong-owner',
+  ]) {
+    test('preserves a real conflict: $mode', () async {
+      var writes = 0;
+      await expectLater(
+        recoverDraftWrite(
+          write: (v) async {
+            writes++;
+            throw conflict;
+          },
+          read: () async => row(
+            owner: mode == 'wrong-owner' ? 'other' : 'inspector',
+            data: mode == 'different-fields'
+                ? {...fields, 'vehicleVin': 'OTHER VIN'}
+                : null,
+            files: mode == 'different-photo'
+                ? {
+                    'primary_vehicle': {'checksum': 'foreign'},
+                  }
+                : mode == 'unknown-photo'
+                ? {
+                    'foreign': {'checksum': 'foreign'},
+                  }
+                : {},
+          ),
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: fields,
+          photoChecksums: {'primary_vehicle': 'new'},
+          knownPhotoChecksums: mode == 'removed-photo'
+              ? {'primary_vehicle': 'old'}
+              : {},
+        ),
+        throwsA(same(conflict)),
+      );
+      expect(writes, 1);
+    });
+  }
+  for (final status in [400, 401, 403, 413, 429]) {
+    test('does not retry a $status validation or access refusal', () async {
+      var reads = 0;
+      final failure = ApiException(status, 'refused');
+      await expectLater(
+        recoverDraftWrite(
+          write: (v) async => throw failure,
+          read: () async {
+            reads++;
+            return row();
+          },
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: fields,
+          photoChecksums: {},
+          knownPhotoChecksums: {},
+        ),
+        throwsA(same(failure)),
+      );
+      expect(reads, 0);
+    });
+  }
+  test(
+    'keeps the original error if server confirmation is unavailable',
+    () async {
+      await expectLater(
+        recoverDraftWrite(
+          write: (v) async => throw unavailable,
+          read: () async => throw StateError('network still offline'),
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: fields,
+          photoChecksums: {},
+          knownPhotoChecksums: {},
+        ),
+        throwsA(same(unavailable)),
+      );
+    },
+  );
+}

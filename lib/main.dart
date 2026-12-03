@@ -34,6 +34,7 @@ import 'data/public_offer.dart';
 import 'data/api_client.dart';
 import 'data/models.dart';
 import 'data/repositories.dart';
+import 'data/draft_write_recovery.dart';
 import 'platform/browser_geolocation.dart';
 import 'platform/local_file_picker.dart';
 import 'widgets/document_camera_screen.dart';
@@ -962,12 +963,44 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   void _queueDraftSync(String owner, InspectionRecoverySnapshot snapshot) {
     if (!kIsWeb || _draftConflict) return;
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
-      if (!mounted || currentUser?.id != owner) return;
+      if (!mounted || currentUser?.id != owner || _draftConflict) return;
       final f = {...snapshot.fields}..remove('remoteVersion');
       final id = f['localDraftId'] as String?;
       final org = f['organizationId'] as String?;
       if (id == null || org == null || _finishedDraftIds.contains(id)) return;
       _snapshotGenerations[snapshot] ??= _draftGenerations[id] ?? 0;
+      final checksums = <String, String>{
+        for (final file in snapshot.files.entries)
+          if (file.key != 'applicant_questionnaire')
+            file.key: _draftHashes[file.value] ??= sha256
+                .convert(file.value)
+                .toString(),
+      };
+      Future<Map<String, dynamic>> writeSafely(
+        int version,
+        Future<Map<String, dynamic>> Function(int) write, {
+        String? photoType,
+      }) => recoverDraftWrite(
+        write: write,
+        read: () => repositories.inspections.draft(id),
+        id: id,
+        owner: owner,
+        organizationId: org,
+        version: version,
+        fields: f,
+        photoChecksums: checksums,
+        knownPhotoChecksums: {
+          for (final entry in (_draftFiles[id] ?? {}).entries)
+            if (entry.value is Map && entry.value['checksum'] is String)
+              entry.key: entry.value['checksum'] as String,
+        },
+        knownFields: _draftFieldJson[id] == null
+            ? null
+            : Map<String, dynamic>.from(
+                jsonDecode(_draftFieldJson[id]!) as Map,
+              ),
+        photoType: photoType,
+      );
       try {
         var version =
             _draftVersions[id] ??
@@ -976,11 +1009,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         final encoded = jsonEncode(f);
         Map<String, dynamic>? record;
         if (_draftFieldJson[id] != encoded || version == 0) {
-          record = await repositories.inspections.saveDraft(
-            id,
-            org,
+          record = await writeSafely(
             version,
-            f,
+            (expected) =>
+                repositories.inspections.saveDraft(id, org, expected, f),
           );
           if (!mounted || currentUser?.id != owner) return;
           version = (record['version'] as num).toInt();
@@ -1006,12 +1038,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             'primary_tech' => f['techPassportPhotoName'],
             _ => (f['packageDocumentNames'] as Map?)?[file.key],
           };
-          record = await repositories.inspections.saveDraftFile(
-            id,
-            file.key,
+          record = await writeSafely(
             version,
-            name as String? ?? file.key,
-            file.value,
+            (expected) => repositories.inspections.saveDraftFile(
+              id,
+              file.key,
+              expected,
+              name as String? ?? file.key,
+              file.value,
+            ),
+            photoType: file.key,
           );
           if (!mounted || currentUser?.id != owner) return;
           version = (record['version'] as num).toInt();
@@ -1031,7 +1067,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         if (mounted && currentUser?.id == owner && _localDraftId == id) {
           setState(
             () => apiState = error is ApiException && error.statusCode == 409
-                ? 'Черновик изменён на другом устройстве. Откройте его заново из списка черновиков.'
+                ? draftSyncConflictMessage
                 : 'Черновик сохранён на телефоне. Пока не удалось сохранить его на сервере.',
           );
           if (error is ApiException && error.statusCode == 409) {
@@ -3163,9 +3199,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       _queueDraftSync(currentUser!.id, snapshot);
       await _remoteDraftQueue;
       if (_draftConflict) {
-        throw StateError(
-          'Черновик изменён на другом устройстве. Откройте его заново из списка черновиков.',
-        );
+        throw StateError(draftSyncConflictMessage);
       }
     }
     String uploadFilename(String kind, String? name, List<int> bytes) {
