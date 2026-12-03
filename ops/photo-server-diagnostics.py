@@ -23,3 +23,16 @@ for path in ['/var/log/nginx/access.log','/var/log/nginx/access.log.1']:
    route=re.sub(r'/[a-f0-9]{8}-[a-f0-9-]{27,}', '/:id',route)
    counts[(route,status)]+=1
 print(json.dumps({'section':'nginx_current_and_previous_log_photo_counts','counts':[{'route':r,'status':s,'count':n} for (r,s),n in counts.most_common(35)]}),flush=True)
+sql='''SELECT json_build_object('action',action,'requests',count(*),'medianMs',percentile_cont(0.5) within group(order by (details->>'durationMs')::numeric),'p95Ms',percentile_cont(0.95) within group(order by (details->>'durationMs')::numeric),'maxMs',max((details->>'durationMs')::numeric)) FROM "TechnicalEvent" WHERE "createdAt">now()-interval '3 days' AND action IN ('POST /api/v1/inspections/photo-moderation/check','POST /api/v1/inspection-drafts/:id/files/:type') AND details->>'durationMs' ~ '^[0-9]+$' GROUP BY action'''
+show('photo_server_timings',['runuser','-u','postgres','--','psql','-d','ersi_gbo','-At','-c',sql])
+sql='''SELECT json_build_object('action',action,'status',details->>'statusCode','message',details->>'message','count',count(*)) FROM "TechnicalEvent" WHERE "createdAt">now()-interval '3 days' AND (action ILIKE '%photo%' OR action ILIKE '%inspection-drafts%') AND details->>'statusCode' IN ('400','401','403','409','413','422','500','502','503','504') GROUP BY action,details->>'statusCode',details->>'message' ORDER BY count(*) DESC LIMIT 30'''
+show('photo_failure_messages',['runuser','-u','postgres','--','psql','-d','ersi_gbo','-At','-c',sql])
+errors=collections.Counter()
+for path in ['/var/log/nginx/error.log','/var/log/nginx/error.log.1']:
+ if not os.path.isfile(path):continue
+ with open(path,errors='replace') as f:
+  for line in f:
+   if '/photo' not in line and '/inspection-drafts' not in line:continue
+   m=re.search(r'\*\d+ (.*?), client:',line)
+   if m:errors[m.group(1)]+=1
+print(json.dumps({'section':'nginx_photo_error_reasons','counts':errors},ensure_ascii=False),flush=True)
