@@ -12,7 +12,8 @@ case "$OPERATION" in
     ssh "$SERVER" "set -e; echo VERSION; cat '${APP_DIR}/VERSION' 2>/dev/null || true; echo SERVICES; systemctl --no-pager --full status reestr-backend reestr-admin | sed -n '1,80p'; echo HEALTH; curl -fsS http://127.0.0.1:3000/api/v1/health || true"
     ;;
   logs)
-    ssh "$SERVER" 'python3 -' < ops/photo-server-diagnostics.py
+    [[ "$DIAGNOSTIC_USER_ID" =~ ^[a-f0-9-]{36}$ ]]
+    ssh "$SERVER" "DIAGNOSTIC_USER_ID='$DIAGNOSTIC_USER_ID' python3 -" < ops/photo-account-diagnostics.py
     ;;
   restart)
     ssh "$SERVER" "systemctl restart reestr-backend reestr-admin && systemctl reload nginx && curl -fsS http://127.0.0.1:3000/api/v1/health"

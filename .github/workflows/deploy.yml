@@ -251,6 +251,7 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           APP_DIR: /opt/reestr/app
           CHECKED_RELEASE_SHA: ${{ github.event.inputs.ref }}
+          DIAGNOSTIC_USER_ID: ${{ github.event.inputs.identity_pilot_user_id }}
 
       - name: Record data operation result
         if: success() && contains(github.event.inputs.operation, 'inspection-data')
