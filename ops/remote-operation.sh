@@ -12,7 +12,7 @@ case "$OPERATION" in
     ssh "$SERVER" "set -e; echo VERSION; cat '${APP_DIR}/VERSION' 2>/dev/null || true; echo SERVICES; systemctl --no-pager --full status reestr-backend reestr-admin | sed -n '1,80p'; echo HEALTH; curl -fsS http://127.0.0.1:3000/api/v1/health || true"
     ;;
   logs)
-    ssh "$SERVER" "set -e; echo BACKEND; tail -n 120 /var/log/reestr/backend.log 2>/dev/null | sed -E 's/(Authorization: Bearer )[A-Za-z0-9._-]+/\\1[redacted]/g'; echo ADMIN; tail -n 80 /var/log/reestr/admin.log 2>/dev/null"
+    ssh "$SERVER" 'python3 -' < ops/photo-server-diagnostics.py
     ;;
   restart)
     ssh "$SERVER" "systemctl restart reestr-backend reestr-admin && systemctl reload nginx && curl -fsS http://127.0.0.1:3000/api/v1/health"
