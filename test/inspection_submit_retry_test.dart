@@ -13,6 +13,7 @@ import 'inspection_recovery_test.dart' show MemoryRecovery;
 import 'test_fonts.dart';
 
 class RetryLocation extends GeolocatorPlatform {
+  int calls = 0;
   @override
   Future<bool> isLocationServiceEnabled() async => true;
   @override
@@ -21,18 +22,21 @@ class RetryLocation extends GeolocatorPlatform {
   @override
   Future<Position> getCurrentPosition({
     LocationSettings? locationSettings,
-  }) async => Position(
-    latitude: 43.2,
-    longitude: 76.9,
-    timestamp: DateTime.now(),
-    accuracy: 5,
-    altitude: 0,
-    altitudeAccuracy: 0,
-    heading: 0,
-    headingAccuracy: 0,
-    speed: 0,
-    speedAccuracy: 0,
-  );
+  }) async {
+    calls++;
+    return Position(
+      latitude: 43.2,
+      longitude: 76.9,
+      timestamp: DateTime.now(),
+      accuracy: 5,
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    );
+  }
 }
 
 void main() {
@@ -48,7 +52,8 @@ void main() {
           : 'server inspection ID is saved before failed photo upload and reused on retry',
       (t) async {
         final location = GeolocatorPlatform.instance;
-        GeolocatorPlatform.instance = RetryLocation();
+        final gps = RetryLocation();
+        GeolocatorPlatform.instance = gps;
         addTearDown(() => GeolocatorPlatform.instance = location);
         SharedPreferences.setMockInitialValues({
           'accessToken': 'old',
@@ -199,9 +204,7 @@ void main() {
           await t.pumpAndSettle();
           await t.tap(find.text('Отправить в отдел качества'));
           await t.pumpAndSettle();
-          expect(find.text('Адрес места инспекции'), findsOneWidget);
-          await t.tap(find.text('Продолжить'));
-          await t.pumpAndSettle();
+          expect(find.text('Адрес места инспекции'), findsNothing);
         }
 
         await send();
@@ -215,6 +218,11 @@ void main() {
           expect(updates, 1);
           expect(uploads, 2);
         }
+        expect(
+          gps.calls,
+          1,
+          reason: 'Retries and photos reuse the inspection point',
+        );
         await t.pumpWidget(const SizedBox());
       },
     );
