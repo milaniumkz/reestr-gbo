@@ -31,7 +31,7 @@ async function until(fn){for(let n=0;n<150;n++){if(await fn())return;await new P
 try{
  const a=await device('inspector-a'),p=await a.newPage();p.on('pageerror',e=>console.error('PAGEERROR',e.message));await p.goto(origin+'/not-found.html');
  const original=Buffer.from(await p.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=800;const x=c.getContext('2d');x.fillStyle='#eeeece';x.fillRect(0,0,1200,800);x.fillStyle='#303030';for(let y=30;y<750;y+=35)x.fillRect(30,y,900,5);return c.toDataURL('image/jpeg',.95).split(',')[1]}),'base64');
- await p.addScriptTag({path:'web/inspection-recovery.js'});
+ await require('./seed_active_recovery.cjs')(p);
  await p.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify({localDraftId:arg.id,screen:15,organizationId:arg.org,ownerName:'FIRST DRAFT',ownerAddress:'NEWER PRIVATE ADDRESS',inspectionPosition:{latitude:43.2,longitude:76.9,timestamp:Date.now(),accuracy:5,altitude:0,altitude_accuracy:0,heading:0,heading_accuracy:0,speed:0,speed_accuracy:0},inspectionAddress:'Астана, улица Тест 1',inspectionCertificateNumber:'777',techPassportPhotoName:'original.jpg'}),[{type:'primary_tech',bytes:new Uint8Array(arg.bytes),version:1}]),{id:first,org,bytes:Array.from(original)});
  await p.goto(origin+'/');await ready(p);
  await until(()=>rows.get(first)?.files.primary_tech!=null);assert.deepEqual(blobs.get(first+'/primary_tech'),original);console.log('PASS partial form and original photo synchronize to the private server draft');

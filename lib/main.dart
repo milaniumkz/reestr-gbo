@@ -1,3 +1,4 @@
+import 'platform/inspection_navigation.dart';
 import 'data/inspection_position.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -538,6 +539,22 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   bool _draftConflict = false;
   final _draftSyncErrors = <String, String>{};
   bool _openingDraft = false;
+  bool _startingInspection = false;
+  int _inspectionIntent = 0;
+
+  void _rememberInspectionNavigation() {
+    final owner = currentUser?.id, id = _localDraftId;
+    if (_canRecover &&
+        screen >= 15 &&
+        screen <= 23 &&
+        owner != null &&
+        id != null) {
+      setActiveInspectionDraft(owner, id);
+    } else {
+      clearActiveInspectionDraft();
+    }
+  }
+
   int? _correctionReturnStep;
   bool _lastDraftLocalSaveOk = true;
 
@@ -807,6 +824,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   void _forgetDraftAccount() {
+    _inspectionIntent++;
+    clearActiveInspectionDraft();
     _remoteDraftTimer?.cancel();
     _recoveryTimer?.cancel();
     _localDraftId = null;
@@ -1165,16 +1184,22 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _resumeSavedDraft(InspectionRecoveryDraft draft) async {
     if (!_canRecover || _openingDraft) return;
     final owner = currentUser!.id;
+    final intent = ++_inspectionIntent;
     if (_localDraftId != null && !_recoveryCompleted) {
       await _persistInspectionRecovery();
     }
     _remoteDraftTimer?.cancel();
     await _remoteDraftQueue;
-    if (!mounted || currentUser?.id != owner) return;
+    if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+      return;
+    }
     _openingDraft = true;
     setState(() => apiState = 'Загрузка черновика');
     try {
       final local = await _recovery.readDraft(owner, draft.id);
+      if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+        return;
+      }
       if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
         final record = await repositories.inspections.draft(draft.id);
         final version = (record['version'] as num).toInt();
@@ -1191,7 +1216,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
               type,
             );
           }
-          if (!mounted || currentUser?.id != owner) return;
+          if (!mounted ||
+              currentUser?.id != owner ||
+              intent != _inspectionIntent) {
+            return;
+          }
           await _recovery.save(
             owner,
             InspectionRecoverySnapshot(fields: fields, files: files),
@@ -1206,17 +1235,20 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
       }
       _recoveryCompleted = false;
-      if (!await _restoreInspectionRecovery(draftId: draft.id)) {
+      if (!await _restoreInspectionRecovery(
+        draftId: draft.id,
+        intent: intent,
+      )) {
         throw StateError('Черновик недоступен');
       }
     } catch (_) {
-      if (mounted && currentUser?.id == owner) {
+      if (mounted && currentUser?.id == owner && intent == _inspectionIntent) {
         setState(
           () => apiState = 'Не удалось открыть черновик. Повторите попытку.',
         );
       }
     } finally {
-      _openingDraft = false;
+      if (intent == _inspectionIntent) _openingDraft = false;
     }
   }
 
@@ -1288,15 +1320,21 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     );
   }
 
-  Future<bool> _restoreInspectionRecovery({String? draftId}) async {
-    if (!_canRecover) return false;
+  Future<bool> _restoreInspectionRecovery({
+    String? draftId,
+    int? intent,
+  }) async {
+    final selection = intent ?? _inspectionIntent;
+    if (!_canRecover || selection != _inspectionIntent) return false;
+    final owner = currentUser!.id;
+    bool current() =>
+        mounted && selection == _inspectionIntent && currentUser?.id == owner;
     _restoringRecovery = true;
     try {
-      final owner = currentUser!.id;
       var saved = draftId == null
           ? await _recovery.read(owner)
           : await _recovery.readDraft(owner, draftId);
-      if (!mounted || saved == null || currentUser?.id != owner) return false;
+      if (!current() || saved == null) return false;
       final storedId =
           saved.fields['localDraftId'] as String? ?? draftId ?? 'legacy';
       if (kIsWeb &&
@@ -1309,6 +1347,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           files: saved.files,
         );
         await _recovery.save(owner, saved);
+        if (!current()) return false;
         await _recovery.clearDraft(owner, storedId);
       }
       final f = saved.fields;
@@ -1324,6 +1363,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final id = f['draftInspectionId'];
       if (id is String && id.isNotEmpty) {
         detail = await repositories.inspections.detail(id);
+        if (!current()) return false;
         if (!['draft', 'rejected'].contains(detail.status)) {
           await _recovery.clearDraft(
             owner,
@@ -1332,7 +1372,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           return false;
         }
       }
-      if (!mounted || currentUser?.id != owner) return false;
+      if (!current()) return false;
       Position? position(dynamic data) =>
           data is Map ? Position.fromMap(data) : null;
       final restoredFiles = saved.files;
@@ -1478,16 +1518,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         apiState =
             'Незавершённая инспекция восстановлена. Продолжайте с сохранённого шага.';
       });
+      _rememberInspectionNavigation();
       unawaited(_warmInspectionLocation());
       return true;
     } catch (_) {
       return false;
     } finally {
-      _restoringRecovery = false;
+      if (selection == _inspectionIntent) _restoringRecovery = false;
     }
   }
 
   Future<void> _loadInitialData() async {
+    final intent = _inspectionIntent;
     try {
       try {
         banners = await repositories.banners.listPublic();
@@ -1548,10 +1590,20 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
       }
       await _loadSavedDrafts();
-      final recovered = await _restoreInspectionRecovery();
+      final active = currentUser == null
+          ? null
+          : activeInspectionDraft(currentUser!.id);
+      final recovered =
+          intent == _inspectionIntent && (!kIsWeb || active != null)
+          ? await _restoreInspectionRecovery(
+              draftId: kIsWeb ? active : null,
+              intent: intent,
+            )
+          : false;
       if (mounted) {
         setState(() {
           bootstrapping = false;
+          if (intent != _inspectionIntent) return;
           apiState = recovered
               ? 'Незавершённая инспекция восстановлена. Продолжайте с сохранённого шага.'
               : currentUser == null
@@ -1565,6 +1617,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
               screen <= 3) {
             screen = _homeScreenForRoleCode(_roleCode);
           }
+          _rememberInspectionNavigation();
         });
       }
     } catch (_) {
@@ -2230,6 +2283,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _recoveryCompleted = false;
     if (!mounted) return;
     if (currentUser?.id != user.id) _forgetDraftAccount();
+    final intent = _inspectionIntent;
     setState(() {
       currentUser = user;
       sessionNotice = '';
@@ -2254,8 +2308,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       await _loadViewHistory();
     }
     await _loadSavedDrafts();
-    final recovered = await _restoreInspectionRecovery();
-    if (mounted) {
+    if (!mounted || currentUser?.id != user.id || intent != _inspectionIntent) {
+      return;
+    }
+    final recovered =
+        !kIsWeb && await _restoreInspectionRecovery(intent: intent);
+    if (mounted && currentUser?.id == user.id && intent == _inspectionIntent) {
       if (!recovered) go(_homeScreenForRoleCode(_roleCode));
       unawaited(_askDiagnosticLocationConsent().catchError((Object _) {}));
     }
@@ -3755,73 +3813,108 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _startNewInspection() async {
-    if (_openingDraft) return;
-    if (_localDraftId != null && !_recoveryCompleted) {
-      await _persistInspectionRecovery();
+    if (_startingInspection || _checkingSelectedFile || _inspectionSubmitting) {
+      return;
     }
-    _remoteDraftTimer?.cancel();
-    if (kIsWeb && _localDraftId != null && !_recoveryCompleted) {
-      _queueDraftSync(currentUser!.id, _inspectionRecoverySnapshot());
-    }
-    if (!_lastDraftLocalSaveOk) {
-      await _remoteDraftQueue;
-      if (_localDraftId == null || !_remoteDraftIds.contains(_localDraftId)) {
+    final intent = ++_inspectionIntent;
+    final owner = currentUser?.id;
+    _startingInspection = true;
+    _openingDraft = false;
+    _restoringRecovery = false;
+    try {
+      if ((_localDraftId != null || (screen >= 15 && screen <= 23)) &&
+          !_recoveryCompleted) {
+        await _persistInspectionRecovery();
+      }
+      if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
         return;
       }
+      _remoteDraftTimer?.cancel();
+      if (kIsWeb && _localDraftId != null && !_recoveryCompleted) {
+        _queueDraftSync(currentUser!.id, _inspectionRecoverySnapshot());
+      }
+      if (!_lastDraftLocalSaveOk) {
+        await _remoteDraftQueue;
+        if (_localDraftId == null || !_remoteDraftIds.contains(_localDraftId)) {
+          if (mounted &&
+              currentUser?.id == owner &&
+              intent == _inspectionIntent) {
+            setState(
+              () => apiState =
+                  _draftSyncErrors[_localDraftId] ??
+                  'Не удалось сохранить черновик на сервере. Не закрывайте страницу и повторите сохранение.',
+            );
+          }
+          return;
+        }
+      }
+      if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+        return;
+      }
+      _localDraftId = newInspectionDraftId();
+      _lastDraftStep = 15;
+      _correctionReturnStep = null;
+      _inspectionLocation = _newInspectionLocation();
+      _draftConflict = false;
+      _recoveryCompleted = false;
+      setState(() {
+        selectedInspection = null;
+        draftVehicleId = null;
+        draftInspectionId = null;
+        inspectionCertificateNumber = '';
+        ownerId = '';
+        ownerName = '';
+        ownerPhone = '';
+        ownerAddress = '';
+        ownerKind = 'Физическое лицо';
+        inspectionIssuedAt = _todayIsoDate();
+        vehiclePlate = '';
+        vehicleVin = '';
+        vehicleMakeModel = '';
+        vehicleYear = '';
+        vehicleColor = '';
+        cylinderNumber = '';
+        usesTwoCylinders = false;
+        secondCylinderNumber = '';
+        secondCylinderValues = {};
+        cylinderMaker = '';
+        cylinderVolume = '';
+        cylinderProductionDate = '';
+        cylinderFuel = '';
+        reducerName = '';
+        controlUnitName = '';
+        cylinderShape = '';
+        cylinderPhotoName = null;
+        cylinderPhotoBytes = null;
+        cylinderPhotoPosition = null;
+        cylinderPhotoUploaded = false;
+        vehiclePhotoName = null;
+        vehiclePhotoBytes = null;
+        vehiclePhotoPosition = null;
+        vehiclePhotoUploaded = false;
+        techPassportPhotoName = null;
+        techPassportPhotoBytes = null;
+        techPassportPhotoPosition = null;
+        techPassportPhotoUploaded = false;
+        documentFileName = null;
+        packageDocumentNames = const {};
+        packageDocumentBytes = const {};
+        packageDocumentPositions = const {};
+        packageDocumentUploaded = const {};
+        protectedInspectionPhotosLocked = false;
+        _history
+          ..clear()
+          ..add(_homeScreenForRoleCode(_roleCode));
+        screen = 15;
+        _webInspectionInProgress = true;
+        apiState = '';
+      });
+      _rememberInspectionNavigation();
+      unawaited(_warmInspectionLocation(allowPrompt: true));
+      await _persistInspectionRecovery();
+    } finally {
+      _startingInspection = false;
     }
-    _localDraftId = newInspectionDraftId();
-    _lastDraftStep = 15;
-    _correctionReturnStep = null;
-    _inspectionLocation = _newInspectionLocation();
-    _draftConflict = false;
-    _recoveryCompleted = false;
-    setState(() {
-      draftVehicleId = null;
-      draftInspectionId = null;
-      inspectionCertificateNumber = '';
-      ownerId = '';
-      ownerName = '';
-      ownerPhone = '';
-      ownerAddress = '';
-      ownerKind = 'Физическое лицо';
-      inspectionIssuedAt = _todayIsoDate();
-      vehiclePlate = '';
-      vehicleVin = '';
-      vehicleMakeModel = '';
-      vehicleYear = '';
-      vehicleColor = '';
-      cylinderNumber = '';
-      usesTwoCylinders = false;
-      secondCylinderNumber = '';
-      secondCylinderValues = {};
-      cylinderMaker = '';
-      cylinderVolume = '';
-      cylinderProductionDate = '';
-      cylinderFuel = '';
-      reducerName = '';
-      controlUnitName = '';
-      cylinderShape = '';
-      cylinderPhotoName = null;
-      cylinderPhotoBytes = null;
-      cylinderPhotoPosition = null;
-      cylinderPhotoUploaded = false;
-      vehiclePhotoName = null;
-      vehiclePhotoBytes = null;
-      vehiclePhotoPosition = null;
-      vehiclePhotoUploaded = false;
-      techPassportPhotoName = null;
-      techPassportPhotoBytes = null;
-      techPassportPhotoPosition = null;
-      techPassportPhotoUploaded = false;
-      documentFileName = null;
-      packageDocumentNames = const {};
-      packageDocumentBytes = const {};
-      packageDocumentPositions = const {};
-      packageDocumentUploaded = const {};
-      protectedInspectionPhotosLocked = false;
-    });
-    go(15);
-    unawaited(_warmInspectionLocation(allowPrompt: true));
   }
 
   String get _roleCode {
@@ -3903,6 +3996,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         ? 2
         : requested;
     if (target == screen) return;
+    _inspectionIntent++;
     if (target >= 15 && target <= 23 && target > screen) {
       final missing = _missingPhotoBefore(target);
       if (missing != null) {
@@ -3928,6 +4022,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       screen = target;
       if (target == _correctionReturnStep) _correctionReturnStep = null;
     });
+    _rememberInspectionNavigation();
     if (target >= 15 && target <= 23) {
       unawaited(_persistInspectionRecovery());
     }
@@ -3960,10 +4055,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (_checkingSelectedFile || _openingDraft || _inspectionSubmitting) {
         return;
       }
+      _inspectionIntent++;
       // Inspection steps have a fixed order, independent of how the draft opened.
       _history.removeWhere((step) => step >= 15 && step <= 23);
       if (screen > 15) {
         setState(() => screen -= 1);
+        _rememberInspectionNavigation();
         _lastDraftStep = screen;
         unawaited(_persistInspectionRecovery());
         return;
@@ -3982,16 +4079,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       });
       return;
     }
+    _inspectionIntent++;
     final home = _homeScreenForRoleCode(_roleCode);
     while (_history.isNotEmpty) {
       final previous = _history.removeLast();
       if (!_canReturnTo(previous)) continue;
       setState(() => screen = previous);
+      _rememberInspectionNavigation();
       return;
     }
     if (_hasEnteredMainFlow && screen != home && !_isAuthScreen(screen)) {
       setState(() => screen = home);
     }
+    _rememberInspectionNavigation();
   }
 
   void next() => go(screen + 1);
@@ -4002,8 +4102,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       // The private form may contain newer fields and original files that a
       // failed submission has not yet copied into the business record.
       final owner = currentUser?.id;
+      final intent = ++_inspectionIntent;
       await _loadSavedDrafts();
-      if (!mounted || currentUser?.id != owner) return;
+      if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+        return;
+      }
       final matching = _savedDrafts
           .where((draft) => draft.fields['draftInspectionId'] == inspection.id)
           .toList();
@@ -4054,8 +4157,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }) async {
     if (_openingDraft) return;
     final owner = currentUser?.id;
+    final intent = ++_inspectionIntent;
     if (_localDraftId != null && !_recoveryCompleted) {
       await _persistInspectionRecovery();
+    }
+    if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+      return;
     }
     _remoteDraftTimer?.cancel();
     if (kIsWeb && _localDraftId != null && !_recoveryCompleted) {
@@ -4071,7 +4178,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     setState(() => apiState = 'Загрузка черновика');
     try {
       final detail = await repositories.inspections.detail(inspection.id);
-      if (!mounted || currentUser?.id != owner) return;
+      if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+        return;
+      }
       final fileTypes = detail.files.map((file) => file.type).toSet();
       final packageUploaded = <String, bool>{
         for (final type in [
@@ -4162,11 +4271,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       unawaited(_warmInspectionLocation());
     } catch (_) {
-      if (mounted && currentUser?.id == owner) {
+      if (mounted && currentUser?.id == owner && intent == _inspectionIntent) {
         setState(() => apiState = 'Ошибка открытия черновика');
       }
     } finally {
-      _openingDraft = false;
+      if (intent == _inspectionIntent) _openingDraft = false;
     }
   }
 
