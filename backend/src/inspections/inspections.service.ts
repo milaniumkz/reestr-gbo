@@ -635,12 +635,11 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     ]);
     const available = (!certificate || (!!inspectionId && certificate.inspectionId === inspectionId)) &&
       (!inspection || inspection.id === inspectionId);
-    if (!available && !inspectionId && !certificate && inspection?.status === "draft" &&
-        user?.sub && inspection.createdById === user.sub && vehicleVin?.trim()) {
-      const vehicle = await this.prisma.vehicle.findUnique({where:{id:inspection.vehicleId},select:{vin:true}});
-      if (vehicle?.vin.trim().toUpperCase() === vehicleVin.trim().toUpperCase()) {
-        return {available:false,resumable:true};
-      }
+    // Ownership and unfinished status identify continuation. VIN can be empty
+    // on the first step, or corrected later inside this same inspection.
+    if (!available && !inspectionId && !certificate && inspection &&
+        ["draft","rejected"].includes(inspection.status) && user?.sub && inspection.createdById === user.sub) {
+      return {available:false,resumable:true,inspectionId:inspection.id};
     }
     return { available };
   }
