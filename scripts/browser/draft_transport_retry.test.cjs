@@ -9,6 +9,8 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(path==='/auth/identity/status')value={required:true,verified:true};
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
+ const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
+ if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
   if(method==='PUT'&&++attempts<=3)return route.abort('failed');

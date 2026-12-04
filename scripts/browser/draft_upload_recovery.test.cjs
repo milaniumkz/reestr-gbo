@@ -9,6 +9,8 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(path==='/auth/identity/status')value={required:true,verified:true};
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
+ const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
+ if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
   if(method==='PUT'){const body=r.postDataJSON();if((old&&old.userId!==owner)||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);if(!lostForm){lostForm=true;status=503;value={message:'Committed form response lost'};}}}
@@ -39,7 +41,7 @@ try{
  }));
  assert.equal(saved.ok,true);assert.deepEqual(blobs.get(first+'/primary_tech'),original);assert.equal(submissions,0);
  console.log('PASS release update handshake waits for the private draft and original bytes to be saved');
- await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByText('ЧЕРНОВИКИ',{exact:true}).waitFor();
+ await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByText('ЧЕРНОВИКИ ОРГАНИЗАЦИИ',{exact:true}).waitFor();
  await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
  await p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true}).click();await p.keyboard.type('SECOND DRAFT');await p.keyboard.press('Tab');
  await until(()=>[...rows.values()].some(x=>x.fields.ownerName==='SECOND DRAFT'));assert.equal(rows.get(first).fields.screen,20);assert.deepEqual(blobs.get(first+'/primary_tech'),original);console.log('PASS profile/home navigation and a new inspection preserve the previous draft and exact step');

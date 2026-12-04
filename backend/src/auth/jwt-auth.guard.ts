@@ -24,7 +24,7 @@ export class JwtAuthGuard implements CanActivate {
     ]);
     if (isPublic) return true;
 
-    const request = context.switchToHttp().getRequest<{ headers: Record<string, string>; originalUrl?:string; url?:string; method?:string; user?: RequestUser }>();
+    const request = context.switchToHttp().getRequest<{ headers: Record<string, string>; originalUrl?:string; url?:string; method?:string; params?:Record<string,string>; user?: RequestUser }>();
     const header = request.headers.authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
     if (!token) throw new UnauthorizedException();
@@ -44,11 +44,12 @@ export class JwtAuthGuard implements CanActivate {
     const inspectorCapable=hasInspectorMembership(session.user);
     let inspectorAction=inspectorCapable&&(request.headers['x-inspection-workspace']==='inspector'||inspectorCreationRequest(request.method??'',path));
     // Shared photo/data endpoints remain available to quality reviewers. A
-    // creator editing an unfinished inspection must verify even with mixed roles.
+    // inspector editing any organization draft must verify even with mixed roles.
     const edit=path.match(/^\/api\/v1\/inspections\/([^/]+)\/(?:photos(?:\/[^/]+\/rotate)?|data|status|location\/resolve)$/);
     if(!identityAllowed&&!session.identityVerifiedAt&&inspectorCapable&&edit&&['POST','PATCH'].includes(request.method??'')) {
-      const inspection=/^[a-f0-9-]{36}$/i.test(edit[1]) ? await this.prisma.inspection.findUnique({where:{id:edit[1]},select:{createdById:true,status:true}}) : null;
-      if(inspection?.createdById===user.sub&&['draft','rejected'].includes(inspection.status))inspectorAction=true;
+      const editId=request.params?.id??edit[1];
+      const inspection=/^[a-f0-9-]{36}$/i.test(editId) ? await this.prisma.inspection.findUnique({where:{id:editId},select:{createdById:true,status:true}}) : null;
+      if(inspection&&['draft','rejected'].includes(inspection.status))inspectorAction=true;
     }
     if(!identityAllowed&&!session.identityVerifiedAt&&(isInspectorSubject(session.user)||inspectorAction)) {
       const enabled=identityEnabledFor((await this.prisma.technicalSetting.findUnique({where:{key:IDENTITY_SETTING}}))?.value,user.sub);

@@ -12,6 +12,8 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(path.includes('/certificate-number/')&&path.endsWith('/availability'))value={available:false,resumable:true,inspectionId:legacy};
  if(path===`/inspections/${legacy}`)value={id:legacy,organizationId:org,createdById:owner,status:'draft',certificateNumber:'777',vehicleId:'stable-vehicle',lat:43.2,lng:76.9,address:'Астана, улица Тест 1',vehicle:{id:'stable-vehicle',vin:'SAVED-VIN',plateNumber:'777AAA01',make:'Toyota',model:'Camry',owners:[{fullName:'Old owner',address:'Old address'}],cylinders:[{serialNumber:'33324',manufacturer:'Factory',shape:'Тороидальный',volumeLiters:54,fuelType:'СНГ',producedAt:'2021-01-01',reducerName:'Reducer',controlUnitName:'ECU'}]},photos:[{id:'server-work',type:'gas_work_record',objectKey:'synthetic/server-work.jpg'}]};
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
+ const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
+ if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
   if(method==='PUT'){const body=r.postDataJSON();if((old&&old.userId!==owner)||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);}}

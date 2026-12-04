@@ -1,3 +1,4 @@
+import {requireLinkedDraftLease} from './draft-lease';
 import {saveInspectorDraft, InspectorDraftData} from './save-inspector-draft';
 import { assertCylinderAvailable } from './cylinder-uniqueness';
 import { requiredCylinderShape } from './cylinder-pair';
@@ -287,7 +288,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async setStatus(user: RequestUser | undefined, id: string, status: string, confirmed?: boolean) {
+  async setStatus(user: RequestUser | undefined, id: string, status: string, confirmed?: boolean, draftId?:string, draftToken?:string) {
     if (!["draft", "submitted", "quality_approved", "approved", "rejected", "blocked"].includes(status)) {
       throw new BadRequestException("Некорректный статус инспекции");
     }
@@ -335,7 +336,9 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     const managerReturn = status === "rejected" && existing.status === "quality_approved";
     const nextStatus = managerReturn ? "submitted" : status;
     const now = new Date();
-    const inspection = await this.prisma.inspection.update({
+    const inspection = await this.prisma.$transaction(async tx=>{
+      if(status === "submitted" && user && !user.roles.includes("super_admin")) await requireLinkedDraftLease(tx,user,existing,draftId,draftToken);
+      return tx.inspection.update({
       where: { id, status: existing.status, ...(["quality_approved","rejected"].includes(status) && existing.status === "submitted" ? {qualityReviewerId:user?.sub} : {}), ...(status === "quality_approved" ? { qualityDocumentUploadedAt: existing.qualityDocumentUploadedAt, ...(existing.usesTwoCylinders?{secondQualityDocumentUploadedAt:existing.secondQualityDocumentUploadedAt}:{}) } : {}) },
       data: {
         status: nextStatus,
@@ -363,6 +366,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
         qualityConfirmedBy: { select: { id: true, phone: true, fullName: true, lastLoginAt: true } },
         approvedBy: { select: { id: true, phone: true, fullName: true, lastLoginAt: true } },
       },
+    });
     });
     await this.prisma.auditLog.create({
       data: {
@@ -754,7 +758,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     type: string,
     file: UploadedInspectionFile,
     user?: RequestUser,
-    location: { lat?: number | string; lng?: number | string } = {},
+    location: { lat?: number | string; lng?: number | string; draftId?:string; draftToken?:string } = {},
   ) {
     const inspection = await this.assertInspectionAccess(id, user);
     const admin = user?.roles.includes("super_admin") === true;
@@ -763,7 +767,8 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     if (!["cylinder_label","cylinder_label_2","cylinder_work_record_2","cylinder_inspection_report_2","vehicle_photo","tech_passport","tech_passport_back","applicant_application","applicant_questionnaire","gas_work_record","cylinder_work_record","gas_inspection_report","cylinder_inspection_report","certificate_document","certificate_document_2","photo"].includes(type)) throw new BadRequestException("Неизвестный тип документа");
     if (!admin && ["gas_work_record","cylinder_work_record","gas_inspection_report","cylinder_inspection_report","cylinder_work_record_2","cylinder_inspection_report_2"].includes(type)) {
       const qualityMember = await this.prisma.organizationMember.findFirst({where:{organizationId:inspection.organizationId,userId:user?.sub,role:"quality_control"}});
-      if (qualityMember) throw new ForbiddenException("Контроль качества не может изменять рабочие записи и отчеты инспекции");
+      const inspectorMember = ["draft","rejected"].includes(inspection.status) ? await this.prisma.organizationMember.findFirst({where:{organizationId:inspection.organizationId,userId:user?.sub,role:{in:["inspector","inspection_org"]},organization:{status:"active",type:"inspection_org"}}}) : null;
+      if (qualityMember && !inspectorMember) throw new ForbiddenException("Контроль качества не может изменять рабочие записи и отчеты инспекции");
     }
     if (admin) {
       // System administrator may replace documents at any stage without changing approval.
@@ -829,6 +834,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
         lng,
       };
     const photo = await this.prisma.$transaction(async tx=>{
+      if(!admin && user && ["draft","rejected"].includes(inspection.status)) await requireLinkedDraftLease(tx,user,inspection,location.draftId,location.draftToken);
       // Updating the parent row serializes uploads from all application instances.
       // Recheck access/status after the lock, since moderation may have taken time.
       const locked = await tx.inspection.update({where:{id},data:{updatedAt:new Date()}});

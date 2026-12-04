@@ -76,8 +76,8 @@ describe('inspector identity gate',()=>{
   const f=fixture('admin');f.session.user.memberships.push({role:'inspector'});f.request.originalUrl=path;
   await expect(f.guard.canActivate(f.ctx)).rejects.toMatchObject({response:expect.objectContaining({code:'INSPECTOR_IDENTITY_REQUIRED'})});
  });
- it('gates mixed-role creator edits of an unfinished inspection while leaving submitted quality work exempt',async()=>{
-  const f=fixture('admin');f.session.user.memberships.push({role:'inspector'},{role:'quality_control'});const row={createdById:'u',status:'draft'};(f.db as any).inspection={findUnique:jest.fn(async()=>row)};
+ it('gates mixed-role colleague edits of an unfinished inspection while leaving submitted quality work exempt',async()=>{
+  const f=fixture('admin');f.session.user.memberships.push({role:'inspector'},{role:'quality_control'});const row={createdById:'colleague',status:'draft'};(f.db as any).inspection={findUnique:jest.fn(async()=>row)};
   f.request.originalUrl='/api/v1/inspections/11111111-1111-4111-8111-111111111111/photos';
   await expect(f.guard.canActivate(f.ctx)).rejects.toMatchObject({response:expect.objectContaining({code:'INSPECTOR_IDENTITY_REQUIRED'})});
   row.status='submitted';await expect(f.guard.canActivate(f.ctx)).resolves.toBe(true);

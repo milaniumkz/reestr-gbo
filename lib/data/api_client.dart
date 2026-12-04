@@ -16,20 +16,24 @@ class ApiClient {
   final http.Client _http;
   String? _accessToken;
   String? inspectionWorkspace;
+  final draftEditorTokens = <String, String>{};
   bool _sessionInvalidated = false;
   Future<bool>? _refreshing;
   void Function()? onSessionInvalidated;
 
   void setAccessToken(String? token) {
     _accessToken = token;
-    if (token == null) inspectionWorkspace = null;
+    if (token == null) {
+      inspectionWorkspace = null;
+      draftEditorTokens.clear();
+    }
     if (token != null) _sessionInvalidated = false;
   }
 
   Future<Map<String, dynamic>> getJson(String path) async {
     final response = await _http.get(
       _uri(path),
-      headers: {..._headers, ...await ClientTelemetry.headers()},
+      headers: {..._headersFor(path), ...await ClientTelemetry.headers()},
     );
     if (response.statusCode == 401 &&
         (!path.startsWith('/auth/') ||
@@ -51,7 +55,7 @@ class ApiClient {
       final pending = _http.post(
         _uri(path),
         headers: {
-          ..._headers,
+          ..._headersFor(path),
           ...await ClientTelemetry.headers(),
           'Content-Type': 'application/json',
         },
@@ -89,7 +93,7 @@ class ApiClient {
     final response = await _http.patch(
       _uri(path),
       headers: {
-        ..._headers,
+        ..._headersFor(path),
         ...await ClientTelemetry.headers(),
         'Content-Type': 'application/json',
       },
@@ -113,7 +117,7 @@ class ApiClient {
     final response = await _http.put(
       _uri(path),
       headers: {
-        ..._headers,
+        ..._headersFor(path),
         ...await ClientTelemetry.headers(),
         'Content-Type': 'application/json',
       },
@@ -133,7 +137,7 @@ class ApiClient {
   Future<Map<String, dynamic>> deleteJson(String path) async {
     final response = await _http.delete(
       _uri(path),
-      headers: {..._headers, ...await ClientTelemetry.headers()},
+      headers: {..._headersFor(path), ...await ClientTelemetry.headers()},
     );
     if (response.statusCode == 401 && await _refreshAccessToken()) {
       return deleteJson(path);
@@ -150,7 +154,10 @@ class ApiClient {
     Map<String, String> fields = const {},
   }) async {
     final request = http.MultipartRequest('POST', _uri(path));
-    request.headers.addAll({..._headers, ...await ClientTelemetry.headers()});
+    request.headers.addAll({
+      ..._headersFor(path),
+      ...await ClientTelemetry.headers(),
+    });
     request.fields.addAll(fields);
     request.files.add(
       http.MultipartFile.fromBytes(
@@ -183,7 +190,7 @@ class ApiClient {
   Future<Uint8List> getBytes(String path) async {
     final response = await _http.get(
       _uri(path),
-      headers: {..._headers, ...await ClientTelemetry.headers()},
+      headers: {..._headersFor(path), ...await ClientTelemetry.headers()},
     );
     if (response.statusCode == 401 && await _refreshAccessToken()) {
       return getBytes(path);
@@ -207,6 +214,17 @@ class ApiClient {
     return uri;
   }
 
+  Map<String, String> _headersFor(String path) {
+    final id = RegExp(
+      r'^/inspection-drafts/([^/?]+)',
+    ).firstMatch(path)?.group(1);
+    return {
+      ..._headers,
+      if (draftEditorTokens[id] != null)
+        'X-Draft-Editor': draftEditorTokens[id]!,
+    };
+  }
+
   Map<String, String> get _headers => {
     if (inspectionWorkspace == 'inspector')
       'X-Inspection-Workspace': 'inspector',
@@ -218,7 +236,11 @@ class ApiClient {
         ? <String, dynamic>{}
         : jsonDecode(response.body);
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw ApiException(response.statusCode, _errorMessage(decoded));
+      throw ApiException(
+        response.statusCode,
+        _errorMessage(decoded),
+        code: decoded is Map ? decoded['code']?.toString() : null,
+      );
     }
     if (decoded is Map<String, dynamic>) return decoded;
     return {'items': decoded};
@@ -377,7 +399,8 @@ MediaType _mediaType(String value) {
 }
 
 class ApiException implements Exception {
-  const ApiException(this.statusCode, this.message);
+  const ApiException(this.statusCode, this.message, {this.code});
+  final String? code;
 
   final int statusCode;
   final String message;

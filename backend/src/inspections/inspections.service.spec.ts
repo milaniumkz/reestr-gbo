@@ -240,6 +240,7 @@ describe('Inspection quality control workflow', () => {
           return {...state};
         }),
       },
+      inspectionDraft:{findFirst:jest.fn(async()=>null)},
       certificate: {findUnique:jest.fn(async()=>null as null | {id:string;inspectionId:string}),update:jest.fn(async()=>({}))},
       vehicle: {findUnique:jest.fn(async()=>({id:'vehicle_1',vin:'TESTVIN0000000001',plateNumber:'777AAA02'})), update:jest.fn(async()=>({}))},
       vehicleOwner: {update:jest.fn(async()=>({}))},
@@ -268,6 +269,21 @@ describe('Inspection quality control workflow', () => {
     const user=(id:string)=>({sub:id,phone:'test',roles:['inspection_org']});
     return {state,prisma,storage,certificates,service,user,moderation,passport};
   }
+  it('allows mixed inspector/quality roles to attach working reports only during inspector filling',async()=>{
+    const f=fixture();
+    f.prisma.organizationMember.findFirst.mockImplementation(async()=>({id:'mixed-membership'}));
+    const actor={...f.user('mixed'),sid:'session-mixed'};
+    await expect(f.service.uploadPhoto('inspection_1','gas_work_record',{originalname:'report.jpg',buffer:Buffer.from('original-report')},actor)).resolves.toMatchObject({type:'gas_work_record'});
+    f.state.status='submitted';
+    await expect(f.service.uploadPhoto('inspection_1','gas_work_record',{originalname:'report.jpg',buffer:Buffer.from('original-report')},actor)).rejects.toThrow('Контроль качества не может изменять');
+  });
+  it('checks the shared draft lease again before recording an attached original',async()=>{
+    const f=fixture();const actor={...f.user('inspector'),sid:'session-a'};
+    (f.prisma.inspectionDraft.findFirst as any).mockResolvedValue({id:'private',organizationId:'org_1'});
+    (f.prisma as any).inspectionDraftLease={findUnique:jest.fn(async()=>({userId:'other',sessionId:'session-b',expiresAt:new Date(Date.now()+300000),editor:{fullName:'Colleague'},session:{expiresAt:new Date(Date.now()+3600000),user:{}}}))};
+    await expect(f.service.uploadPhoto('inspection_1','vehicle_photo',{originalname:'car.jpg',buffer:Buffer.from('original')},actor)).rejects.toThrow('сейчас редактирует');
+    expect(f.prisma.inspectionPhoto.create).not.toHaveBeenCalled();
+  });
   it('checks selected files before a draft exists and names the rejected document without storing it', async () => {
     const f=fixture();
     f.moderation.check.mockRejectedValueOnce(new BadRequestException('Детали почти неразличимы. Переснимите оригинал'));
