@@ -427,8 +427,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     const previous = typeof linked === "string" ? await this.prisma.inspection.findUnique({where:{id:linked}}) : null;
     let address: string | undefined;
     if (previous && previous.createdById === user.sub && previous.organizationId === input.organizationId && previous.lat === lat && previous.lng === lng) {
-      await this.requireStoredAddress(previous);
-      address = previous.address ?? undefined;
+      address = await this.requireStoredAddress(previous);
     } else {
       address = await this.reverseGeocode(lat,lng);
     }

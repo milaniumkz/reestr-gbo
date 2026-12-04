@@ -24,6 +24,12 @@ describe('atomic inspector draft location',()=>{
   const f=fixture({id,createdById:actor.sub,organizationId:'org',lat:51.1,lng:71.4,address:'Астана, улица Тест 1'});
   await f.service.saveInspectorDraft(actor,input);expect(f.resolve).not.toHaveBeenCalled();
  });
+ it('keeps the repaired address returned for a legacy inspection with an empty stored address',async()=>{
+  const f=fixture({id,createdById:actor.sub,organizationId:'org',lat:51.1,lng:71.4,address:null});
+  jest.spyOn(f.service as any,'requireStoredAddress').mockResolvedValue('Астана, исправленный адрес');
+  await expect(f.service.saveInspectorDraft(actor,input)).resolves.toMatchObject({id});
+  expect(f.resolve).not.toHaveBeenCalled();
+ });
  it('rejects invalid coordinates before database or geocoder work',async()=>{
   const f=fixture();await expect(f.service.saveInspectorDraft(actor,{...input,lat:999})).rejects.toThrow('место проведения');
   expect(f.db.inspection.findUnique).not.toHaveBeenCalled();expect(f.resolve).not.toHaveBeenCalled();
