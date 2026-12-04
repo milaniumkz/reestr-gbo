@@ -219,6 +219,7 @@ describe('Inspection quality control workflow', () => {
       qualityReviewStartedAt: null as Date | null,
       qualityReviewer: null as {id:string;fullName:string}|null,
       vehicleId:'vehicle_1',
+      updatedAt:new Date('2026-12-04T06:00:00Z'),
       photos: ['applicant_application','cylinder_label','vehicle_photo','tech_passport','gas_work_record','cylinder_work_record','gas_inspection_report','cylinder_inspection_report'].map(type => ({ id:type, type, objectKey:type, checksum: undefined as string | undefined })) as Array<{id:string;type:string;objectKey:string;checksum?:string;cylinderSerial?:string|null;documentVerification?:unknown}>,
       requireApplicantPhotos: false,
       vehicle: {vin:'TESTVIN0000000001',plateNumber:'777AAA02', cylinders:[{id:'cylinder_1',shape:'Тороидальный',fuelType:'СНГ',producedAt:new Date('2024-07-15') as Date|null}], owners:[{id:'owner_1',userId:'owner_user',user:{phone:'+77001234567'}}] },
@@ -239,12 +240,12 @@ describe('Inspection quality control workflow', () => {
           return {...state};
         }),
       },
-      certificate: {findUnique:jest.fn(async()=>null)},
+      certificate: {findUnique:jest.fn(async()=>null as null | {id:string;inspectionId:string}),update:jest.fn(async()=>({}))},
       vehicle: {findUnique:jest.fn(async()=>({id:'vehicle_1',vin:'TESTVIN0000000001',plateNumber:'777AAA02'})), update:jest.fn(async()=>({}))},
       vehicleOwner: {update:jest.fn(async()=>({}))},
       gasCylinder: {findFirst:jest.fn(async()=>null),update:jest.fn(async()=>({}))},
       user: {findUnique:jest.fn(async()=>({id:'existing_user'})),create:jest.fn(async()=>({id:'new_user'}))},
-      inspectionPhoto: { findMany:jest.fn(async()=>state.photos), update: jest.fn(async ({where,data}:{where:{id:string};data:Record<string,unknown>})=>Object.assign(state.photos.find(p=>p.id===where.id)!,data)), findFirst: jest.fn(async ({where}:{where:{type:string;checksum:string;cylinderSerial?:string|null}}) => state.photos.find(p=>p.type===where.type && p.checksum===where.checksum && (p.cylinderSerial??null)===(where.cylinderSerial??null)) ?? null), deleteMany: jest.fn(async ({where}:{where:{inspectionId:string;type:string;id?:{not:string}}}) => { const before=state.photos.length; state.photos=state.photos.filter(p=>p.type!==where.type || p.id===where.id?.not); return {count:before-state.photos.length}; }), create: jest.fn(async ({ data }: { data: { type:string; objectKey:string; checksum:string } }) => {
+      inspectionPhoto: { findMany:jest.fn(async (args?:{where?:{type?:string}})=>args?.where?.type ? state.photos.filter(p=>p.type===args.where!.type) : state.photos), update: jest.fn(async ({where,data}:{where:{id:string};data:Record<string,unknown>})=>Object.assign(state.photos.find(p=>p.id===where.id)!,data)), findFirst: jest.fn(async ({where}:{where:{type:string;checksum:string;cylinderSerial?:string|null}}) => state.photos.find(p=>p.type===where.type && p.checksum===where.checksum && (p.cylinderSerial??null)===(where.cylinderSerial??null)) ?? null), deleteMany: jest.fn(async ({where}:{where:{inspectionId:string;type:string;id?:{not:string}}}) => { const before=state.photos.length; state.photos=state.photos.filter(p=>p.type!==where.type || p.id===where.id?.not); return {count:before-state.photos.length}; }), create: jest.fn(async ({ data }: { data: { type:string; objectKey:string; checksum:string } }) => {
         const photo={id:'certificate-photo',...data}; state.photos.push(photo); return photo;
       }) },
       organizationMember: {
@@ -256,6 +257,7 @@ describe('Inspection quality control workflow', () => {
       technicalAlert:{create:jest.fn(async()=>({})),upsert:jest.fn(async()=>({}))},
       technicalEvent:{create:jest.fn(async()=>({}))},
       auditLog: { create: jest.fn(async () => ({})) },
+      $queryRaw:jest.fn(async()=>[]),
       $transaction: jest.fn(async (action: (tx: unknown) => Promise<unknown>) => action(prisma)),
     };
     const storage={putObject:jest.fn(async()=>({})),objectUrl:jest.fn((key:string)=>({url:`https://example.test/${key}`}))};
@@ -423,6 +425,50 @@ describe('Inspection quality control workflow', () => {
     vehicle:{vin:'VIN000000123',plateNumber:'123 ABC 01',make:'Toyota',model:'Camry',year:2020},
     cylinder:{shape:'Тороидальный',serialNumber:'CYL-1',manufacturer:'Atiker',volumeLiters:54,producedAt:'2024-07-15',fuelType:'СНГ',reducerName:'Alaska',controlUnitName:'Atiker'},
   };
+  const systemAdmin = {sub:'admin',phone:'test',roles:['super_admin']};
+  const adminInput = () => ({...corrected,certificateNumber:'11079',updatedAt:'2026-12-04T06:00:00.000Z',address:'Астана, дом 15',lat:51.2,lng:71.5,notes:'Исправление администратора'});
+  it.each(['draft','submitted','quality_approved','approved','rejected','blocked'])('lets only a system admin edit a %s inspection without changing approval or photos',async status=>{
+    const f=fixture();f.state.status=status;f.state.qualityConfirmedAt=new Date('2026-12-03');f.state.qualityReviewerId='qc';
+    const photos=f.state.photos.map(p=>({...p}));
+    await f.service.updateAdminData(systemAdmin,'inspection_1',adminInput());
+    expect(f.state.status).toBe(status);expect(f.state.qualityReviewerId).toBe('qc');expect(f.state.qualityConfirmedAt).toEqual(new Date('2026-12-03'));
+    expect(f.state.photos).toEqual(photos);expect(f.state.certificateNumber).toBe('11079');expect(f.state.address).toBe('Астана, дом 15');
+    expect(f.prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({actorId:'admin',action:'inspection.admin.data.update',metadata:expect.objectContaining({before:expect.any(Object),after:expect.any(Object)})})}));
+    expect(f.prisma.$queryRaw).toHaveBeenCalled();
+  });
+  it('rejects non-admins and stale edits before changing business data',async()=>{
+    const f=fixture();
+    for(const role of ['inspection_org','operator','nca']) await expect(f.service.updateAdminData({...systemAdmin,roles:[role]},'inspection_1',adminInput())).rejects.toThrow('только администратору');
+    await expect(f.service.updateAdminData(systemAdmin,'inspection_1',{...adminInput(),updatedAt:'2026-12-01'})).rejects.toThrow('Инспекция изменилась');
+    expect(f.prisma.vehicle.update).not.toHaveBeenCalled();expect(f.prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+  it('keeps certificate identity and QR while updating its number and dates',async()=>{
+    const f=fixture();f.state.status='approved';
+    Object.assign(f.state,{certificate:{id:'cert',number:'OLD',qrPayload:'stable-qr',status:'active'}});
+    f.prisma.certificate.findUnique.mockResolvedValue({id:'cert',inspectionId:'inspection_1'});
+    await f.service.updateAdminData(systemAdmin,'inspection_1',adminInput());
+    expect(f.prisma.certificate.update).toHaveBeenCalledWith({where:{id:'cert'},data:{number:'11079',issuedAt:new Date('2026-10-13'),validUntil:new Date('2028-10-13'),pdfObjectKey:null}});
+    expect(f.certificates.issueForInspection).not.toHaveBeenCalled();
+  });
+  it('rejects a number occupied by another certificate before updating anything',async()=>{
+    const f=fixture();f.prisma.certificate.findUnique.mockResolvedValue({id:'other',inspectionId:'different-inspection'});
+    await expect(f.service.updateAdminData(systemAdmin,'inspection_1',adminInput())).rejects.toThrow('уже используется');
+    expect(f.prisma.inspection.update).not.toHaveBeenCalled();expect(f.prisma.vehicle.update).not.toHaveBeenCalled();
+  });
+  it('validates business data and coordinates for admin edits',async()=>{
+    const f=fixture();
+    for(const input of [{...adminInput(),lat:999},{...adminInput(),lng:null},{...adminInput(),owner:{...adminInput().owner,kind:'legal_entity',bin:'123'}},{...adminInput(),inspectionDate:'2026-02-30'}]) await expect(f.service.updateAdminData(systemAdmin,'inspection_1',input)).rejects.toThrow();
+    expect(f.prisma.vehicle.update).not.toHaveBeenCalled();
+  });
+  it.each(['vehicle_photo','certificate_document','gas_work_record'])('allows an admin to replace %s after approval, retaining previous file metadata and location',async type=>{
+    const f=fixture();f.state.status='approved';
+    const before=f.state.photos.map(p=>({...p}));
+    await f.service.uploadPhoto('inspection_1',type,{originalname:'new.jpg',buffer:Buffer.from('new-original')},systemAdmin);
+    expect(f.state.status).toBe('approved');
+    expect(f.state.photos.filter(p=>p.type===type)).toHaveLength(1);
+    expect(f.prisma.inspectionPhoto.create).toHaveBeenCalledWith({data:expect.objectContaining({lat:51.1,lng:71.4})});
+    expect(f.prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({action:'inspection.admin.photo.replace',metadata:expect.objectContaining({before:before.filter(p=>p.type===type)})})}));
+  });
   it('allows assigned quality control to correct business data while keeping original reports',async()=>{
     const f=fixture();f.state.status='submitted';
     const originals=f.state.photos.map(p=>({...p}));

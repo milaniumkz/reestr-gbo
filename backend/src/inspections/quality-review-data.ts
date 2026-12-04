@@ -7,3 +7,5 @@ export type QualityReviewData = {
  vehicle: {vin:string;plateNumber:string;make:string;model:string;year?:number|null};
  cylinder: {shape?:string;serialNumber:string;manufacturer:string;volumeLiters:number;fuelType:string;reducerName:string;controlUnitName:string;producedAt?:string};
 };
+
+export type AdminInspectionData = QualityReviewData & { updatedAt: string; address: string; lat?: number | null; lng?: number | null; notes?: string; inspectorName?: string };
