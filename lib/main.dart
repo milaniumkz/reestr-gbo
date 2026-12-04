@@ -2923,6 +2923,71 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     final model = makeModelParts.length <= 1
         ? 'Не указано'
         : makeModelParts.sublist(1).join(' ');
+    if (kIsWeb && !AppEnvironment.isDemo) {
+      final owner = currentUser?.id;
+      final privateId = _localDraftId ??= newInspectionDraftId();
+      await _persistInspectionRecovery(immediateRemote: true);
+      await _remoteDraftQueue.timeout(const Duration(seconds: 100));
+      if (!mounted || currentUser?.id != owner || _localDraftId != privateId) {
+        throw StateError('Заполнение инспекции прервано');
+      }
+      if (_draftConflict || !_fullySyncedDraftIds.contains(privateId)) {
+        throw StateError(
+          'Сначала сохраните актуальный черновик на сервере. Повторите сохранение.',
+        );
+      }
+      final detail = await repositories.inspections.saveInspectorDraft({
+        'draftKey': privateId,
+        'draftVersion': _draftVersions[privateId],
+        'organizationId': organizationId,
+        if (draftInspectionId != null) 'inspectionId': draftInspectionId,
+        'certificateNumber': certificateNumber,
+        'inspectionDate': _dateOnly(inspectionIssuedAt),
+        'usesTwoCylinders': usesTwoCylinders,
+        'secondCylinderSerial': usesTwoCylinders
+            ? secondCylinderNumber.trim()
+            : null,
+        'secondCylinder': _secondCylinderPayload,
+        'lat': position.latitude,
+        'lng': position.longitude,
+        'address': _inspectionLocation.address,
+        'owner': {
+          'fullName': ownerName.trim(),
+          'phone': ownerPhone.trim(),
+          'kind': ownerKind == 'Юридическое лицо'
+              ? 'legal_entity'
+              : 'individual',
+          if (ownerKind == 'Юридическое лицо') 'bin': ownerId.trim(),
+          if (ownerKind != 'Юридическое лицо') 'iin': ownerId.trim(),
+          'address': ownerAddress.trim(),
+        },
+        'vehicle': {
+          'vin': vehicleVin.trim().toUpperCase(),
+          'plateNumber': vehiclePlate.trim().toUpperCase(),
+          'make': make,
+          'model': model,
+          'year': int.tryParse(vehicleYear.trim()),
+        },
+        'cylinder': {
+          'serialNumber': cylinderNumber.trim(),
+          'shape': cylinderShape,
+          'manufacturer': cylinderMaker.trim(),
+          'volumeLiters': int.tryParse(cylinderVolume.trim()) ?? 0,
+          'fuelType': cylinderFuel.trim(),
+          'reducerName': reducerName.trim(),
+          'controlUnitName': controlUnitName.trim(),
+          'producedAt': cylinderProductionDate.trim(),
+        },
+      });
+      draftInspectionId = detail.id;
+      draftVehicleId = detail.vehicleId;
+      selectedInspection = detail;
+      // The server uses the private UUID for initial creation, so even a lost
+      // response retries the same business record. Persist legacy links too.
+      await _persistInspectionRecovery(immediateRemote: true);
+      await _loadMyInspections();
+      return detail.id;
+    }
     final vehicleId = await repositories.inspections.createVehicle(
       vin: vehicleVin.trim().toUpperCase(),
       plateNumber: vehiclePlate.trim().toUpperCase(),

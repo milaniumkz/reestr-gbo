@@ -1,3 +1,4 @@
+import {saveInspectorDraft, InspectorDraftData} from './save-inspector-draft';
 import { assertCylinderAvailable } from './cylinder-uniqueness';
 import { requiredCylinderShape } from './cylinder-pair';
 import { certificateNumberConflict } from '../common/certificate-number-conflict';
@@ -417,6 +418,22 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
 
   async updateQualityData(user: RequestUser | undefined, id: string, input: QualityReviewData) {
     return this.saveReviewData(user, id, input);
+  }
+
+  async saveInspectorDraft(user: RequestUser, input: InspectorDraftData) {
+    const lat = this.coordinate(input?.lat,-90,90), lng = this.coordinate(input?.lng,-180,180);
+    if (lat === undefined || lng === undefined) throw new BadRequestException("Не удалось определить место проведения инспекции");
+    const linked = input.inspectionId || input.draftKey;
+    const previous = typeof linked === "string" ? await this.prisma.inspection.findUnique({where:{id:linked}}) : null;
+    let address: string | undefined;
+    if (previous && previous.createdById === user.sub && previous.organizationId === input.organizationId && previous.lat === lat && previous.lng === lng) {
+      address = await this.requireStoredAddress(previous);
+    } else {
+      address = await this.reverseGeocode(lat,lng);
+    }
+    if (!address) throw new BadRequestException(inspectionAddressUnavailable);
+    const id = await saveInspectorDraft(this.prisma,user,{...input,lat,lng,address});
+    return this.detail(id,user);
   }
 
   async updateAdminData(user: RequestUser | undefined, id: string, input: AdminInspectionData) {

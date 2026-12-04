@@ -91,7 +91,7 @@ export class VehiclesService {
     const producedAt = cylinderProducedAt(input.cylinder.producedAt);
     const identity = ownerIdentity(input.owner);
     const ownerPhone = normalizeOwnerPhone(input.owner.phone);
-    return this.prisma.vehicle
+    return this.prisma.$transaction(async tx => tx.vehicle
       .upsert({
         where: { vin: input.vin },
         update: {
@@ -113,18 +113,13 @@ export class VehiclesService {
         },
       })
       .then(async (vehicle) => {
-        await this.assertCylinderUnique(
-          input.cylinder.serialNumber,
-          input.cylinder.manufacturer,
-          vehicle.id,
-          shape,
-        );
+        await assertCylinderAvailable(tx, {serialNumber:input.cylinder.serialNumber, manufacturer:input.cylinder.manufacturer, shape},vehicle.id);
 
-        const existingOwner = await this.prisma.vehicleOwner.findFirst({
+        const existingOwner = await tx.vehicleOwner.findFirst({
           where: { vehicleId: vehicle.id },
         });
         if (existingOwner) {
-          await this.prisma.vehicleOwner.update({
+          await tx.vehicleOwner.update({
             where: { id: existingOwner.id },
             data: {
               userId: null,
@@ -135,7 +130,7 @@ export class VehiclesService {
             },
           });
         } else {
-          await this.prisma.vehicleOwner.create({
+          await tx.vehicleOwner.create({
             data: {
               vehicleId: vehicle.id,
               userId: null,
@@ -147,7 +142,7 @@ export class VehiclesService {
           });
         }
 
-        const existingCylinder = await this.prisma.gasCylinder.findFirst({
+        const existingCylinder = await tx.gasCylinder.findFirst({
           where: {
             vehicleId: vehicle.id,
             serialNumber: input.cylinder.serialNumber,
@@ -156,7 +151,7 @@ export class VehiclesService {
           },
         });
         if (!existingCylinder) {
-          await this.prisma.gasCylinder.create({
+          await tx.gasCylinder.create({
             data: {
               vehicleId: vehicle.id,
               serialNumber: input.cylinder.serialNumber,
@@ -170,7 +165,7 @@ export class VehiclesService {
             },
           });
         } else {
-          await this.prisma.gasCylinder.update({
+          await tx.gasCylinder.update({
             where: { id: existingCylinder.id },
             data: {
               manufacturer: input.cylinder.manufacturer,
@@ -184,7 +179,7 @@ export class VehiclesService {
           });
         }
 
-        await this.prisma.auditLog.create({
+        await tx.auditLog.create({
           data: {
             actorId: user?.sub,
             action: "vehicle.upsert",
@@ -198,17 +193,8 @@ export class VehiclesService {
             },
           },
         });
-        return this.find(vehicle.id);
-      });
-  }
-
-  private async assertCylinderUnique(
-    serialNumber: string,
-    manufacturer: string,
-    vehicleId: string,
-    shape: string,
-  ) {
-    await assertCylinderAvailable(this.prisma, {serialNumber, manufacturer, shape}, vehicleId);
+        return tx.vehicle.findUniqueOrThrow({where:{id:vehicle.id},include:{owners:true,cylinders:true,certificates:true,inspections:true}});
+      }));
   }
 
   private normalizedPlate(value: string) {

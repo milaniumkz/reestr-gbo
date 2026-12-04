@@ -699,6 +699,14 @@ class InspectionRepository {
     await _api.postJson('/inspections/$id/quality-review/release', {});
   }
 
+  Future<InspectionSummary> saveInspectorDraft(
+    Map<String, dynamic> data,
+  ) async {
+    return InspectionSummary.fromJson(
+      await _api.postJson('/inspections/draft-save', data),
+    );
+  }
+
   Future<InspectionSummary> updateQualityData(
     String id,
     Map<String, dynamic> data,
