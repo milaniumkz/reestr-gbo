@@ -25,6 +25,7 @@ on:
           - deploy-services
           - deploy-admin
           - restore-confirmed-inspector
+          - repair-1188-11088
           - diagnose-members
           - diagnose-passwords
           - repair-server-dns
@@ -225,6 +226,7 @@ jobs:
             configure-bank-invoices) bash ops/configure-bank-invoices.sh ;;
             change-employee-phones) bash ops/change-employee-phones.sh "${{ github.event.inputs.phone_change_mode }}" ;;
             restore-confirmed-inspector) bash ops/restore-confirmed-inspector.sh ;;
+            repair-1188-11088) bash ops/repair-1188-11088.sh "${{ github.event.inputs.phone_change_mode }}" ;;
             diagnose-members) bash ops/diagnose-members.sh ;;
             diagnose-passwords) bash ops/diagnose-passwords.sh ;;
             identity-engine-diagnostics) bash ops/diagnose-identity-runtime.sh ;;
