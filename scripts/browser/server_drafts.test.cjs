@@ -53,6 +53,11 @@ try{
  const second=await device('inspector-a'),q=await second.newPage();await q.goto(origin+'/');await ready(q);await q.getByText('FIRST DRAFT',{exact:false}).first().click();
  await until(async()=>{const r=await q.evaluate(async()=>await window.ersiInspectionRecovery.read('inspector-a', '11111111-1111-4111-8111-111111111111'));return r&&JSON.parse(r.fields).screen===20&&r.files.some(f=>f.type==='primary_tech')});
  const restored=await q.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('inspector-a','11111111-1111-4111-8111-111111111111')).files.find(f=>f.type==='primary_tech').bytes));assert.deepEqual(Buffer.from(restored),original);console.log('PASS separate device restores the selected server draft, original image and saved photo step');
+ await q.getByText('ПРОФИЛЬ',{exact:true}).last().click();await q.getByText('ГЛАВНАЯ',{exact:true}).last().click();
+ await q.getByText('FIRST DRAFT',{exact:false}).first().click();
+ await until(async()=>q.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId==='11111111-1111-4111-8111-111111111111'));
+ await q.waitForTimeout(500);assert.equal(leases.get(first)?.owner,'inspector-a');
+ console.log('PASS immediate exit and reopen waits for the old final save/release before reacquiring the editor');
  const other=await device('outsider'),z=await other.newPage();await z.goto(origin+'/');await ready(z);await z.getByText('МОИ ИНСПЕКЦИИ',{exact:true}).first().waitFor();assert.equal(await z.getByText('FIRST DRAFT',{exact:false}).count(),0);assert.equal(await z.getByText('SECOND DRAFT',{exact:false}).count(),0);assert.equal(submissions,0);console.log('PASS another organization cannot see drafts; saving never creates/submits a business inspection');
  const peer=await device('inspector-b'),peerPage=await peer.newPage();await peerPage.goto(origin+'/');await ready(peerPage);
  await peerPage.getByText('FIRST DRAFT',{exact:false}).first().click();

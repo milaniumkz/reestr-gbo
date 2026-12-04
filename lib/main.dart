@@ -547,6 +547,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _draftAuthorNames = <String, String>{};
   final _draftEditors = <String, String>{};
   final _releasedDraftIds = <String>{};
+  final _draftReleases = <String, Future<void>>{};
   String? _activeEditingDraftId;
   Timer? _draftLeaseTimer;
 
@@ -560,6 +561,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   void _startDraftLease(String owner, String id) {
+    if (_draftReleases.containsKey(id)) return;
     _activeEditingDraftId = id;
     _releasedDraftIds.remove(id);
     _draftLeaseTimer?.cancel();
@@ -584,7 +586,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _releaseDraftEditor(String owner, String id) async {
+  Future<void> _releaseDraftEditor(String owner, String id) {
+    return _draftReleases.putIfAbsent(
+      id,
+      () => _finishDraftRelease(
+        owner,
+        id,
+      ).whenComplete(() => _draftReleases.remove(id)),
+    );
+  }
+
+  Future<void> _finishDraftRelease(String owner, String id) async {
     if (_activeEditingDraftId == id) {
       _activeEditingDraftId = null;
       _draftLeaseTimer?.cancel();
@@ -597,6 +609,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _releasedDraftIds.add(id);
     _remoteDraftTimer?.cancel();
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
+      if (currentUser?.id != owner) return;
       try {
         await repositories.inspections.releaseDraft(id);
       } catch (_) {}
@@ -1293,6 +1306,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
       return;
     }
+    await _draftReleases[draft.id];
+    if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+      return;
+    }
     _releasedDraftIds.remove(draft.id);
     _openingDraft = true;
     setState(() => apiState = 'Загрузка черновика');
@@ -1463,6 +1480,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (kIsWeb &&
           _remoteDraftIds.contains(storedId) &&
           _activeEditingDraftId != storedId) {
+        await _draftReleases[storedId];
+        if (!current()) return false;
         _ensureDraftToken(owner, storedId);
         final record = await repositories.inspections.claimDraft(storedId);
         if (!current()) {
