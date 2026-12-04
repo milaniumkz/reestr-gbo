@@ -28,7 +28,7 @@ async function until(fn){for(let n=0;n<150;n++){if(await fn())return;await new P
 try{
  const a=await device('inspector-a'),p=await a.newPage();p.on('pageerror',e=>console.error('PAGEERROR',e.message));await p.goto(origin+'/not-found.html');
  const original=Buffer.from(await p.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=800;const x=c.getContext('2d');x.fillStyle='#eeeece';x.fillRect(0,0,1200,800);x.fillStyle='#303030';for(let y=30;y<750;y+=35)x.fillRect(30,y,900,5);return c.toDataURL('image/jpeg',.95).split(',')[1]}),'base64');
- await p.addScriptTag({path:'web/inspection-recovery.js'});
+ await require('./seed_active_recovery.cjs')(p);
  const types=['primary_cylinder','primary_vehicle','primary_tech','applicant_application','gas_work_record','cylinder_work_record','gas_inspection_report','cylinder_inspection_report'];
  const fields={localDraftId:first,screen:23,organizationId:org,ownerName:'SAVED OWNER',ownerAddress:'SAVED ADDRESS',inspectionCertificateNumber:'777',vehiclePlate:'777AAA01',vehicleVin:'',vehicleMakeModel:'SAVED MODEL',vehicleYear:'2020',cylinderNumber:'TEST-1',cylinderShape:'Цилиндрический',cylinderVolume:'80',cylinderMaker:'SAVED FACTORY',cylinderFuel:'СНГ',cylinderProductionDate:'2020-01-01',reducerName:'SAVED REDUCER',controlUnitName:'SAVED ECU',cylinderPhotoName:'tag.jpg',vehiclePhotoName:'vehicle.jpg',techPassportPhotoName:'passport.jpg',packageDocumentNames:Object.fromEntries(types.slice(3).map(t=>[t,t+'.jpg']))};
  await p.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify(arg.fields),arg.types.map(type=>({type,bytes:new Uint8Array(arg.bytes),version:1}))),{fields,types,bytes:Array.from(original)});

@@ -29,7 +29,7 @@ async function until(fn){for(let n=0;n<150;n++){if(await fn())return;await new P
 try{
  const a=await device('inspector-a'),p=await a.newPage();p.on('pageerror',e=>console.error('PAGEERROR',e.message));await p.goto(origin+'/not-found.html');
  const original=Buffer.from(await p.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=800;const x=c.getContext('2d');x.fillStyle='#eeeece';x.fillRect(0,0,1200,800);x.fillStyle='#303030';for(let y=30;y<750;y+=35)x.fillRect(30,y,900,5);return c.toDataURL('image/jpeg',.95).split(',')[1]}),'base64');
- await p.addScriptTag({path:'web/inspection-recovery.js'});
+ await require('./seed_active_recovery.cjs')(p);
  await p.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify({localDraftId:arg.id,screen:23,organizationId:arg.org,ownerName:'FIRST DRAFT',inspectionCertificateNumber:'777',techPassportPhotoName:'original.jpg'}),[{type:'primary_tech',bytes:new Uint8Array(arg.bytes),version:1}]),{id:first,org,bytes:Array.from(original)});
  await p.goto(origin+'/');await ready(p);
  await p.getByText(/НЕ УДАЛОСЬ СОХРАНИТЬ ИЗМЕНЕНИЯ НА СЕРВЕРЕ/).first().waitFor();assert.equal(rows.size,0);
