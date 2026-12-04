@@ -22,3 +22,6 @@ for name,url in [('backend','http://127.0.0.1:3000/api/v1/health')]:
  except Exception as e:print(json.dumps({'section':name,'error':str(e)}),flush=True)
 
 q('recent_errors',"""SELECT json_build_object('action',action,'status',details->>'statusCode','message',details->>'message','count',count(*),'last',max(\"createdAt\")) FROM \"TechnicalEvent\" WHERE \"createdAt\">now()-interval '2 hours' AND details->>'statusCode' ~ '^[45]' GROUP BY action,details->>'statusCode',details->>'message' ORDER BY max(\"createdAt\") DESC LIMIT 20""")
+
+cmd('capacity_breakdown',['du','-sh','/opt/reestr/backups','/opt/reestr/storage','/opt/reestr/releases','/opt/reestr/app','/var/lib/docker'])
+cmd('backup_inventory',['sh','-c',"find /opt/reestr/backups -mindepth 1 -maxdepth 1 -type d | wc -l"])
