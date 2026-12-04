@@ -6,14 +6,14 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  try { for(const linked of [false,true]){
-  const context=await browser.newContext(), rows=new Map(), blobs=new Map();let saves=0, business=null, submitted=0, legacyWrites=0, gps=0;
+  const context=await browser.newContext({viewport:{width:430,height:1800}}), rows=new Map(), blobs=new Map();let saves=0, business=null, submitted=0, legacyWrites=0, gps=0;
   const types=['primary_cylinder','primary_vehicle','primary_tech','applicant_application','gas_work_record','cylinder_work_record','gas_inspection_report','cylinder_inspection_report'];
-  await context.addInitScript(()=>{for(const[k,v]of Object.entries({accessToken:'test-access',refreshToken:'test-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));});
+  await context.addInitScript(()=>{for(const[k,v]of Object.entries({accessToken:'test-access',refreshToken:'test-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true,inspectionWorkspaceRole:'inspector:22222222-2222-4222-8222-222222222222:inspector'}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));});
   await context.route('**/api/v1/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname.replace('/api/v1',''),method=req.method();let value={items:[]},status=200;
    if(path==='/auth/refresh')value={accessToken:'test-access',refreshToken:'test-refresh',user:{sub:'inspector',phone:'test',roles:['inspection_org']}};
    if(path==='/auth/identity/status')value={required:true,verified:true};
-   if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:'inspector',role:'inspector'}]}]};
+   if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:['inspector','quality_control','admin'].map(role=>({id:role,userId:'inspector',role}))}]};
    if(path==='/inspection-drafts')value={items:[...rows.values()]};
    if(path==='/inspections')value={items:business?[business]:[]};
    if(path==='/inspections/location/resolve'){gps++;value={address:'Астана, улица Тест 1'};}
@@ -37,7 +37,8 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
    }
    if(path===`/inspections/${legacy}`||path===`/inspections/${key}`)value=business||{id:legacy,vehicleId:'stable-vehicle',certificateNumber:'777',status:'draft',lat:51.1,lng:71.4,address:'Астана, улица Тест 1'};
    if(path.endsWith('/readiness'))value={ready:true,missing:[]};
-   if(path.endsWith('/status')&&method==='PATCH'){submitted++;assert.equal(req.postDataJSON().status,'submitted');business.status='submitted';value=business;}
+   if(path.endsWith('/status')&&method==='PATCH'){const next=req.postDataJSON().status;assert.equal(next,['submitted','quality_approved','approved'][submitted++]);business.status=next;value=business;}
+   if(path.endsWith('/quality-review/claim')){business.qualityReviewerId='inspector';business.qualityDocumentUploadedAt=new Date().toISOString();business.photos=[{id:'certificate-scan',type:'certificate_document'}];value=business;}
    await route.fulfill({status,json:value});
   });
   const page=await context.newPage();await page.goto(origin+'/not-found.html');await require('./seed_active_recovery.cjs')(page);
@@ -53,6 +54,18 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
   assert.equal(saves,2);assert.equal(submitted,1);assert.equal(legacyWrites,0);assert.equal(business.id,linked?legacy:key);assert.equal(gps,0);
   for(const type of types)assert.deepEqual(blobs.get(type),original);
   console.log(`PASS ${linked?'existing':'new'} draft: lost save response, retry, exact files, same identity, one quality submission, no vehicle creation calls`);
+  async function choose(label){await page.getByRole('button',{name:/^Режим работы/}).click();await page.getByRole('menuitem',{name:label,exact:true}).click();}
+  async function statusIs(wanted){for(let n=0;n<150&&business.status!==wanted;n++)await page.waitForTimeout(100);assert.equal(business.status,wanted);}
+  await choose('ОТДЕЛ КАЧЕСТВА');await page.getByText('ДОСТУПНЫ ДЛЯ ПРОВЕРКИ',{exact:true}).waitFor();
+  await page.getByRole('button',{name:/^СВИДЕТЕЛЬСТВО 777/}).first().click();
+  await page.getByRole('checkbox',{name:/ПОДТВЕРЖДАЮ/}).click();await page.waitForFunction(()=>document.querySelector('[role=checkbox]')?.getAttribute('aria-checked')==='true');
+  await page.getByRole('button',{name:'ПЕРЕДАТЬ РУКОВОДИТЕЛЮ НА УТВЕРЖДЕНИЕ',exact:true}).click();await statusIs('quality_approved');
+  await page.getByText('ГЛАВНАЯ',{exact:true}).last().click();await choose('РУКОВОДИТЕЛЬ');
+  await page.getByText('ОЖИДАЮТ УТВЕРЖДЕНИЯ РУКОВОДИТЕЛЯ',{exact:true}).waitFor();await page.getByRole('button',{name:/^СВИДЕТЕЛЬСТВО 777/}).first().click();
+  await page.getByRole('button',{name:'УТВЕРДИТЬ И ОТПРАВИТЬ В РЕЕСТР',exact:true}).click();await statusIs('approved');
+  await page.getByText('ГЛАВНАЯ',{exact:true}).last().click();await choose('ИНСПЕКТОР');await page.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
+  const blank=page.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true});await blank.waitFor();assert.equal(await blank.inputValue(),'');await page.waitForFunction(async()=>{const m=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1'));return m&&!!await window.ersiInspectionRecovery.read('inspector',m.draftId)});const fresh=await page.evaluate(async()=>{const m=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1'));return {id:m.draftId,...JSON.parse((await window.ersiInspectionRecovery.read('inspector',m.draftId)).fields)}});assert.notEqual(fresh.id,key);assert.equal(fresh.ownerName,'');assert.equal(fresh.draftInspectionId,null);assert.equal(submitted,3);
+  console.log('PASS the same three-role account creates, confirms quality, approves into registry, then starts a fresh inspection');
   await context.close();
  }}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

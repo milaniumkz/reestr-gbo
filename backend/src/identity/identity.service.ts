@@ -5,7 +5,7 @@ import {RequestUser} from '../common/current-user';
 import {enforceRateLimit} from '../technical/rate-limit';
 import {IdentityEngine} from './identity-engine';
 import {IdentityVault} from './identity-vault';
-import {IDENTITY_CONSENT,IDENTITY_SETTING,isInspectorSubject,identityEnabledFor,similarity,repeatedVideo,confidentRecoveryMotion} from './identity-policy';
+import {IDENTITY_CONSENT,IDENTITY_SETTING,isInspectorSubject,hasInspectorMembership,identityEnabledFor,similarity,repeatedVideo,confidentRecoveryMotion} from './identity-policy';
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const failure='Видеопроверка не пройдена. Запишите новое видео по подсказкам.';
 @Injectable()
@@ -14,11 +14,11 @@ export class InspectorIdentityService implements OnModuleInit,OnModuleDestroy {
  constructor(private readonly prisma:PrismaService,private readonly engine:IdentityEngine){}
  async onModuleInit(){await this.vault.init();if(process.env.NODE_ENV!=='test'){this.timer=setInterval(()=>void this.maintenance().catch(()=>{}),60_000);this.timer.unref();}}
  onModuleDestroy(){if(this.timer)clearInterval(this.timer);}
- async status(actor:RequestUser){
+ async status(actor:RequestUser,inspectorWorkspace=false){
   const user=await this.prisma.user.findUniqueOrThrow({where:{id:actor.sub},include:{roles:true,memberships:{select:{role:true}},identityProfile:{select:{enrolledAt:true}}}});
   const enabled=identityEnabledFor((await this.prisma.technicalSetting.findUnique({where:{key:IDENTITY_SETTING}}))?.value,actor.sub);
   const session=actor.sid?await this.prisma.session.findUnique({where:{id:actor.sid}}):null;
-  const required=enabled&&isInspectorSubject(user);
+  const required=enabled&&(isInspectorSubject(user)||(inspectorWorkspace&&hasInspectorMembership(user)));
   return {required,verified:!required||!!session?.identityVerifiedAt,enrolled:!!user.identityProfile,consentVersion:IDENTITY_CONSENT,engineReady:required?await this.engine.ready():true};
  }
  private async session(actor:RequestUser){
@@ -26,9 +26,9 @@ export class InspectorIdentityService implements OnModuleInit,OnModuleDestroy {
   if(!s||s.userId!==actor.sub||s.revokedAt||s.expiresAt<=new Date()||s.user.isBlocked||s.user.mustChangePassword||s.user.passwordVersion!==actor.pv)throw new UnauthorizedException('Войдите заново');
   return s;
  }
- async challenge(actor:RequestUser,consentVersion:string){
+ async challenge(actor:RequestUser,consentVersion:string,inspectorWorkspace=false){
   if(consentVersion!==IDENTITY_CONSENT)throw new BadRequestException('Подтвердите согласие на обработку биометрических данных');
-  const status=await this.status(actor);await this.session(actor);
+  const status=await this.status(actor,inspectorWorkspace);await this.session(actor);
   if(!status.required||status.verified)throw new ConflictException('Видеопроверка для этого сеанса не требуется');
   if(!status.engineReady)throw new ConflictException('Видеопроверка временно недоступна. Повторите позже.');
   await enforceRateLimit(this.prisma,'identity-challenge:'+actor.sub,20,600);

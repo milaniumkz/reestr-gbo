@@ -1584,6 +1584,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
         role = _roleLabelFromCode(restoredRoleCode);
         organizations = await repositories.organizations.list();
+        await _restoreInspectionWorkspace();
+        if (!await _ensureInspectorIdentity()) {
+          if (mounted) setState(() => bootstrapping = false);
+          return;
+        }
         if (restoredRoleCode == 'inspection_org') {
           myInspections = await repositories.inspections.list();
         }
@@ -1841,23 +1846,121 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _isInspectionManager {
-    final userId = currentUser?.id ?? '';
-    if (userId.isEmpty) return false;
-    return _currentInspectionOrganization?.members.any(
-          (member) => member.userId == userId && member.isManager,
-        ) ??
-        false;
+  String? _inspectionWorkspaceSelection;
+  bool _switchingInspectionWorkspace = false;
+
+  Set<String> get _inspectionWorkspaceRoles => {
+    for (final member
+        in _currentInspectionOrganization?.members ??
+            const <OrganizationMemberSummary>[])
+      if (member.userId == currentUser?.id)
+        if (member.role == 'inspection_org')
+          'inspector'
+        else if ([
+          'inspector',
+          'quality_control',
+          'admin',
+        ].contains(member.role))
+          member.role,
+  };
+
+  String get _inspectionWorkspaceRole {
+    final roles = _inspectionWorkspaceRoles;
+    final prefix = '${currentUser?.id}:${_currentInspectionOrganization?.id}:';
+    final selected = _inspectionWorkspaceSelection;
+    if (selected != null && selected.startsWith(prefix)) {
+      final role = selected.substring(prefix.length);
+      if (roles.contains(role)) return role;
+    }
+    return roles.contains('quality_control')
+        ? 'quality_control'
+        : roles.contains('admin')
+        ? 'admin'
+        : 'inspector';
   }
 
-  bool get _isQualityControl {
-    final userId = currentUser?.id ?? '';
-    return _currentInspectionOrganization?.members.any(
-          (member) =>
-              member.userId == userId && member.role == 'quality_control',
-        ) ??
-        false;
+  Future<void> _restoreInspectionWorkspace() async {
+    final prefs = await SharedPreferences.getInstance();
+    _inspectionWorkspaceSelection = prefs.getString('inspectionWorkspaceRole');
+    repositories.api.inspectionWorkspace = _roleCode == 'inspection_org'
+        ? _inspectionWorkspaceRole
+        : null;
   }
+
+  Future<void> _switchInspectionWorkspace(String role) async {
+    if (_switchingInspectionWorkspace ||
+        screen != 14 ||
+        !_inspectionWorkspaceRoles.contains(role) ||
+        role == _inspectionWorkspaceRole) {
+      return;
+    }
+    setState(() => _switchingInspectionWorkspace = true);
+    try {
+      final owner = currentUser?.id, org = _currentInspectionOrganization?.id;
+      if (_canRecover && _localDraftId != null) {
+        await _persistInspectionRecovery(immediateRemote: true);
+        if (!_lastDraftLocalSaveOk) return;
+      }
+      if (!mounted ||
+          currentUser?.id != owner ||
+          _currentInspectionOrganization?.id != org) {
+        return;
+      }
+      repositories.api.inspectionWorkspace = role;
+      if (role == 'inspector' && !await _ensureInspectorIdentity()) return;
+      final key = '$owner:$org:$role';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('inspectionWorkspaceRole', key);
+      if (!mounted || currentUser?.id != owner || screen != 14) return;
+      setState(() {
+        _forgetDraftAccount();
+        _restoringRecovery = false;
+        _recoveryCompleted = false;
+        _lastDraftLocalSaveOk = true;
+        _inspectionWorkspaceSelection = key;
+        selectedInspection = null;
+        _history.clear();
+        apiState = '';
+      });
+      await _loadSavedDrafts();
+    } finally {
+      if (mounted) setState(() => _switchingInspectionWorkspace = false);
+    }
+  }
+
+  Widget? _inspectionWorkspacePicker() {
+    if (_inspectionWorkspaceRoles.length < 2) return null;
+    const labels = {
+      'inspector': 'Инспектор',
+      'quality_control': 'Отдел качества',
+      'admin': 'Руководитель',
+    };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: DropdownButtonFormField<String>(
+        key: ValueKey(_inspectionWorkspaceRole),
+        initialValue: _inspectionWorkspaceRole,
+        isExpanded: true,
+        decoration: InputDecoration(labelText: tr(context, 'Режим работы')),
+        items: [
+          for (final entry in labels.entries)
+            if (_inspectionWorkspaceRoles.contains(entry.key))
+              DropdownMenuItem(
+                value: entry.key,
+                child: Text(tr(context, entry.value)),
+              ),
+        ],
+        onChanged: _switchingInspectionWorkspace
+            ? null
+            : (role) {
+                if (role != null) unawaited(_switchInspectionWorkspace(role));
+              },
+      ),
+    );
+  }
+
+  bool get _isInspectionManager => _inspectionWorkspaceRole == 'admin';
+  bool get _isQualityControl => _inspectionWorkspaceRole == 'quality_control';
 
   Future<void> _releaseQualityReview() async {
     final item = selectedInspection;
@@ -2306,6 +2409,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (!await _ensureInspectorIdentity()) return;
     if (_roleCode == 'inspection_org') {
       await _loadOrganizations();
+      await _restoreInspectionWorkspace();
+      if (!await _ensureInspectorIdentity()) return;
       await _loadMyInspections();
     }
     if (_roleCode == 'nca' || _roleCode == 'government') {
@@ -4546,6 +4651,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       12 => _InspectionOrgCard(go: go),
       13 => _InstallerCard(go: go),
       14 => _InspectorHome(
+        workspacePicker: _inspectionWorkspacePicker(),
         localDrafts: _draftCards(),
         go: go,
         inspections: myInspections,
@@ -8058,6 +8164,7 @@ class _InstallerCard extends StatelessWidget {
 
 class _InspectorHome extends StatelessWidget {
   const _InspectorHome({
+    this.workspacePicker,
     this.localDrafts,
     required this.go,
     required this.inspections,
@@ -8074,6 +8181,7 @@ class _InspectorHome extends StatelessWidget {
   final void Function(int) go;
   final List<InspectionSummary> inspections;
   final Widget? localDrafts;
+  final Widget? workspacePicker;
   final OrganizationSummary? organization;
   final bool isManager;
   final VoidCallback? onTopUp;
@@ -8119,6 +8227,7 @@ class _InspectorHome extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          ?workspacePicker,
           if (isManager) ...[
             _Card(
               elevated: true,
@@ -8169,7 +8278,7 @@ class _InspectorHome extends StatelessWidget {
             ),
             const SizedBox(height: 14),
           ],
-          if (!isQualityControl)
+          if (!isQualityControl && !isManager)
             _GreenHero(
               title: 'Инспекции ГБО',
               subtitle: 'создание и фотофиксация свидетельств',
@@ -8219,7 +8328,7 @@ class _InspectorHome extends StatelessWidget {
                 onTap: () => onOpenInspection(item),
               ),
           ],
-          if (!isQualityControl) ...[
+          if (!isQualityControl && !isManager) ...[
             const SizedBox(height: 12),
             _PrimaryButton(
               text: 'Новая инспекция',

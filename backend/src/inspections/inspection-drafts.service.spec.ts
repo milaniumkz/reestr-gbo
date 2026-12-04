@@ -18,6 +18,7 @@ function fixture(){
  return {service,db,storage,moderation,fields,blobs,setRole:(v:string)=>{role=v},setMember:(v:boolean)=>{member=v},create:()=>service.save(actor,id,{organizationId:org,version:0,fields})};
 }
 describe('Private server inspection drafts',()=>{
+ it('supports an assigned inspector with additional quality and manager roles',async()=>{const f=fixture();f.db.user.findUnique.mockResolvedValue({isBlocked:false,roles:[{role:'inspection_org'}],memberships:[{role:'inspector'},{role:'quality_control'},{role:'admin'}]});await expect(f.create()).resolves.toMatchObject({userId:actor.sub,organizationId:org});});
  it('preserves the inspection location and address across draft saves',async()=>{const f=fixture();await f.create();const fields={...f.fields,inspectionPosition:{latitude:43.2,longitude:76.9},inspectionAddress:'Астана, улица Тест 1'};const row=await f.service.save(actor,id,{organizationId:org,version:1,fields});expect(row.fields).toMatchObject(fields);});
  it('retains the correction destination and unrelated fields across saved edits',async()=>{const f=fixture();await f.create();const fields={...f.fields,screen:16,correctionReturnStep:23,ownerName:'unchanged owner',vehicleVin:'CORRECTED'};const saved=await f.service.save(actor,id,{organizationId:org,version:1,fields});expect(saved.fields).toMatchObject(fields);});
  it('hides a confirmed delivery from the draft list without deleting private data',async()=>{
