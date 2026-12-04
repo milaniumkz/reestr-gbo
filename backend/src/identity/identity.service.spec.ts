@@ -14,6 +14,17 @@ function fixture(purpose='ENROLL'){
  return {service,db,engine,row,session,secret};
 }
 describe('Session-bound video proof',()=>{
+ it('requires video for the inspector workspace of a mixed-role account while retaining quality exemption',async()=>{
+  const f=fixture();f.db.user={findUniqueOrThrow:jest.fn(async()=>({roles:[{role:'inspection_org'}],memberships:[{role:'inspector'},{role:'quality_control'},{role:'admin'}],identityProfile:null}))};
+  f.db.technicalSetting={findUnique:jest.fn(async()=>({value:true}))};f.engine.ready=jest.fn(async()=>true);
+  await expect(f.service.status(actor)).resolves.toMatchObject({required:false,verified:true});
+  await expect(f.service.status(actor,true)).resolves.toMatchObject({required:true,verified:false,enrolled:false});
+  f.session.identityVerifiedAt=new Date();await expect(f.service.status(actor,true)).resolves.toMatchObject({required:true,verified:true});
+ });
+ it('does not let a quality-only account enroll by requesting the inspector workspace',async()=>{
+  const f=fixture();f.db.user={findUniqueOrThrow:jest.fn(async()=>({roles:[{role:'inspection_org'}],memberships:[{role:'quality_control'}],identityProfile:null}))};f.db.technicalSetting={findUnique:jest.fn(async()=>({value:true}))};
+  await expect(f.service.challenge(actor,'ersi-gbo-inspector-face-2026-11-v1',true)).rejects.toThrow('не требуется');
+ });
  it.each([false,true])('creates only supported simple gestures (enrolled=%s)',async enrolled=>{
   const f=fixture();
   jest.spyOn(f.service,'status').mockResolvedValue({required:true,verified:false,enrolled,engineReady:true,consentVersion:'ersi-gbo-inspector-face-2026-11-v1'});

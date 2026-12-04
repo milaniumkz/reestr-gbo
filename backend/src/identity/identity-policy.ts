@@ -31,6 +31,14 @@ export function repeatedVideo(a:string[],b:string[]) {
 
 export const IDENTITY_SETTING = 'inspectorVideoIdentityEnabled';
 export const IDENTITY_CONSENT = 'ersi-gbo-inspector-face-2026-11-v1';
+export function hasInspectorMembership(user:{memberships?:Array<{role:string}>}) {
+ return user.memberships?.some(m=>['inspector','inspection_org'].includes(m.role))===true;
+}
+export function inspectorCreationRequest(method:string,path:string) {
+ return path.startsWith('/api/v1/inspection-drafts') ||
+  (method==='POST' && ['/api/v1/inspections','/api/v1/inspections/draft-save','/api/v1/vehicles','/api/v1/certificates/import-xlsx'].includes(path)) ||
+  (method==='POST' && /^\/api\/v1\/vehicles\/[^/]+\/cylinders$/.test(path));
+}
 export function isInspectorSubject(user:{roles?:Array<{role:string}>;memberships?:Array<{role:string}>}) {
  const roles=user.roles?.map(v=>v.role)??[];
  if(roles.some(r=>['super_admin','operator','government','nca'].includes(r)))return false;

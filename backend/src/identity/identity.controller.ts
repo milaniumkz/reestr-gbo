@@ -8,8 +8,8 @@ import {InspectorIdentityService} from './identity.service';
 @UseGuards(JwtAuthGuard,RolesGuard)
 export class InspectorIdentityController {
  constructor(private readonly identity:InspectorIdentityService){}
- @Get('status') status(@Request() r:any){return this.identity.status(r.user);}
- @Post('challenge') challenge(@Request() r:any,@Body() b:{consentVersion:string}){return this.identity.challenge(r.user,b.consentVersion);}
+ @Get('status') status(@Request() r:any){return this.identity.status(r.user,r.headers?.['x-inspection-workspace']==='inspector');}
+ @Post('challenge') challenge(@Request() r:any,@Body() b:{consentVersion:string}){return this.identity.challenge(r.user,b.consentVersion,r.headers?.['x-inspection-workspace']==='inspector');}
  @Post(':id/video') @UseInterceptors(FileInterceptor('video',{limits:{fileSize:16*1024*1024,files:1,fields:1}}))
  video(@Request() r:any,@Param('id') id:string,@Body() b:{challengeToken:string},@UploadedFile() file:any){return this.identity.submit(r.user,id,b.challengeToken,file?.buffer);}
  @Post('challenge-status') result(@Request() r:any,@Body() b:{challengeId:string;challengeToken:string}){return this.identity.result(r.user,b.challengeId,b.challengeToken);}

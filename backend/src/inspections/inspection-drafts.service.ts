@@ -3,7 +3,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {PrismaService} from '../prisma/prisma.service';
 import {StorageService} from '../storage/storage.service';
 import {RequestUser} from '../common/current-user';
-import {isInspectorSubject} from '../identity/identity-policy';
+import {hasInspectorMembership} from '../identity/identity-policy';
 import {UploadedInspectionFile} from './inspections.service';
 import {PhotoModerationService} from '../photo-moderation/photo-moderation.service';
 const uuid=/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
@@ -17,7 +17,9 @@ export class InspectionDraftsService {
  constructor(private readonly db:PrismaService,private readonly storage:StorageService,private readonly moderation:PhotoModerationService){}
  private async inspector(actor:RequestUser){
   const user=await this.db.user.findUnique({where:{id:actor.sub},include:{roles:true,memberships:{select:{role:true}}}});
-  if(!user||user.isBlocked||!isInspectorSubject(user))throw new ForbiddenException('Черновики доступны только инспектору');
+  // Capability and video exemptions are separate: JwtAuthGuard requires a
+  // verified video session on every private-draft route, including mixed roles.
+  if(!user||user.isBlocked||!hasInspectorMembership(user))throw new ForbiddenException('Черновики доступны только инспектору');
  }
  private async organization(actor:RequestUser,id:string){
   if(typeof id!=='string'||!uuid.test(id))throw new BadRequestException('Недопустимый инспекционный орган');

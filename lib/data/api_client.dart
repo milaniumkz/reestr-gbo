@@ -15,12 +15,14 @@ class ApiClient {
   final String baseUrl;
   final http.Client _http;
   String? _accessToken;
+  String? inspectionWorkspace;
   bool _sessionInvalidated = false;
   Future<bool>? _refreshing;
   void Function()? onSessionInvalidated;
 
   void setAccessToken(String? token) {
     _accessToken = token;
+    if (token == null) inspectionWorkspace = null;
     if (token != null) _sessionInvalidated = false;
   }
 
@@ -206,6 +208,8 @@ class ApiClient {
   }
 
   Map<String, String> get _headers => {
+    if (inspectionWorkspace == 'inspector')
+      'X-Inspection-Workspace': 'inspector',
     if (_accessToken != null) 'Authorization': 'Bearer $_accessToken',
   };
 

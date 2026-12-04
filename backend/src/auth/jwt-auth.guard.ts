@@ -1,4 +1,4 @@
-import {IDENTITY_SETTING,isInspectorSubject,identityEnabledFor} from '../identity/identity-policy';
+import {IDENTITY_SETTING,isInspectorSubject,identityEnabledFor,hasInspectorMembership,inspectorCreationRequest} from '../identity/identity-policy';
 import {accountContext} from '../observability/account-context';
 import { CanActivate, ExecutionContext, Injectable, InternalServerErrorException, UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -39,9 +39,18 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException();
     }
     accountContext({actorId:user.sub,sessionId:user.sid,verified:true});
-    const path=(request.originalUrl??request.url??'').split('?')[0];
+    const path=(request.originalUrl??request.url??'').split('?')[0].replace(/\/+$/,'').toLowerCase();
     const identityAllowed=path.startsWith('/api/v1/auth/identity/')||['/api/v1/auth/me','/api/v1/auth/logout','/api/v1/auth/password/update'].includes(path);
-    if(!identityAllowed&&!session.identityVerifiedAt&&isInspectorSubject(session.user)) {
+    const inspectorCapable=hasInspectorMembership(session.user);
+    let inspectorAction=inspectorCapable&&(request.headers['x-inspection-workspace']==='inspector'||inspectorCreationRequest(request.method??'',path));
+    // Shared photo/data endpoints remain available to quality reviewers. A
+    // creator editing an unfinished inspection must verify even with mixed roles.
+    const edit=path.match(/^\/api\/v1\/inspections\/([^/]+)\/(?:photos(?:\/[^/]+\/rotate)?|data|status|location\/resolve)$/);
+    if(!identityAllowed&&!session.identityVerifiedAt&&inspectorCapable&&edit&&['POST','PATCH'].includes(request.method??'')) {
+      const inspection=/^[a-f0-9-]{36}$/i.test(edit[1]) ? await this.prisma.inspection.findUnique({where:{id:edit[1]},select:{createdById:true,status:true}}) : null;
+      if(inspection?.createdById===user.sub&&['draft','rejected'].includes(inspection.status))inspectorAction=true;
+    }
+    if(!identityAllowed&&!session.identityVerifiedAt&&(isInspectorSubject(session.user)||inspectorAction)) {
       const enabled=identityEnabledFor((await this.prisma.technicalSetting.findUnique({where:{key:IDENTITY_SETTING}}))?.value,user.sub);
       if(enabled)throw new ForbiddenException({code:'INSPECTOR_IDENTITY_REQUIRED',message:'Пройдите видеоидентификацию перед работой с инспекциями'});
     }
