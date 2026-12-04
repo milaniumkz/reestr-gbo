@@ -15,7 +15,7 @@ const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
   if(p==='/organizations')data={items:[{id:'org',bin:'123456789012',type:'inspection_org',name:'Synthetic IO',status:'active',members:[{id:'m',userId:'inspector',role:'inspector',user:{id:'inspector'}}]}]};
   const number=p.match(/^\/inspections\/certificate-number\/([^/]+)\/availability$/);
   if(number){const value=decodeURIComponent(number[1]);requests.push({value,organizationId:u.searchParams.get('organizationId')});if(value==='10967'&&holdFree)await new Promise(resolve=>held.push(resolve));data={available:value==='10967'};}
-  if(p.startsWith('/inspection-drafts/')&&r.method()==='PUT'){const b=r.postDataJSON();latestFields=b.fields;data={id:p.split('/').pop(),organizationId:b.organizationId,version:b.version+1,fields:b.fields,files:{},updatedAt:new Date().toISOString()};}
+  if(p.startsWith('/inspection-drafts/')&&r.method()==='PUT'){const b=r.postDataJSON();latestFields=b.fields;data={userId:'inspector',id:p.split('/').pop(),organizationId:b.organizationId,version:b.version+1,fields:b.fields,files:{},updatedAt:new Date().toISOString()};}
   if(p==='/inspections'&&r.method()==='POST')created++;
   if(p.includes('/location/resolve'))locations++;
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});

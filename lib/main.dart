@@ -1,4 +1,5 @@
 import 'platform/inspection_navigation.dart';
+import 'data/draft_transport_retry.dart';
 import 'data/inspection_position.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -1018,26 +1019,28 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         int version,
         Future<Map<String, dynamic>> Function(int) write, {
         String? photoType,
-      }) => recoverDraftWrite(
-        write: write,
-        read: () => repositories.inspections.draft(id),
-        id: id,
-        owner: owner,
-        organizationId: org,
-        version: version,
-        fields: f,
-        photoChecksums: checksums,
-        knownPhotoChecksums: {
-          for (final entry in (_draftFiles[id] ?? {}).entries)
-            if (entry.value is Map && entry.value['checksum'] is String)
-              entry.key: entry.value['checksum'] as String,
-        },
-        knownFields: _draftFieldJson[id] == null
-            ? null
-            : Map<String, dynamic>.from(
-                jsonDecode(_draftFieldJson[id]!) as Map,
-              ),
-        photoType: photoType,
+      }) => retryDraftTransport(
+        () => recoverDraftWrite(
+          write: write,
+          read: () => repositories.inspections.draft(id),
+          id: id,
+          owner: owner,
+          organizationId: org,
+          version: version,
+          fields: f,
+          photoChecksums: checksums,
+          knownPhotoChecksums: {
+            for (final entry in (_draftFiles[id] ?? {}).entries)
+              if (entry.value is Map && entry.value['checksum'] is String)
+                entry.key: entry.value['checksum'] as String,
+          },
+          knownFields: _draftFieldJson[id] == null
+              ? null
+              : Map<String, dynamic>.from(
+                  jsonDecode(_draftFieldJson[id]!) as Map,
+                ),
+          photoType: photoType,
+        ),
       );
       try {
         var version =
@@ -1097,7 +1100,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         if (mounted && currentUser?.id == owner) {
           await _recovery.markVersion(owner, id, version);
           if (_localDraftId == id) _draftConflict = false;
-          _draftSyncErrors.remove(id);
+          final previousError = _draftSyncErrors.remove(id);
+          if (_localDraftId == id &&
+              previousError != null &&
+              apiState == previousError) {
+            setState(() => apiState = '');
+          }
           if (_snapshotGenerations[snapshot] == _draftGenerations[id]) {
             _fullySyncedDraftIds.add(id);
           }

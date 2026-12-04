@@ -111,6 +111,14 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - run: flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production
+      - name: Install browser regression runner
+        if: github.event_name == 'pull_request'
+        run: npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+      - name: Verify draft recovery and submission in the browser
+        if: github.event_name == 'pull_request'
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: NODE_PATH="$RUNNER_TEMP/ersi-browser/node_modules" bash scripts/check_web_drafts.sh
 
   identity-engine:
     if: github.event_name == 'pull_request'
