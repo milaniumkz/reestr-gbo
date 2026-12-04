@@ -4,7 +4,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict'), {c
 const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
 const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-111111111111', legacy='33333333-3333-4333-8333-333333333333';
 (async()=>{
- const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox']});
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  try { for(const linked of [false,true]){
   const context=await browser.newContext(), rows=new Map(), blobs=new Map();let saves=0, business=null, submitted=0, legacyWrites=0, gps=0;
   const types=['primary_cylinder','primary_vehicle','primary_tech','applicant_application','gas_work_record','cylinder_work_record','gas_inspection_report','cylinder_inspection_report'];
