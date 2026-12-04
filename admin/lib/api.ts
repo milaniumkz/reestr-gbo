@@ -201,6 +201,9 @@ export type Inspection = SecondCylinderFields & {
   id: string;
   status: string;
   createdAt: string;
+  updatedAt: string;
+  notes?: string;
+  inspectorName?: string;
   lat?: number;
   lng?: number;
   address?: string;
@@ -213,12 +216,13 @@ export type Inspection = SecondCylinderFields & {
     make?: string;
     model?: string;
     year?: number;
-    owners?: Array<{ fullName?: string; iin?: string; address?: string }>;
+    owners?: Array<{ fullName?: string; iin?: string; bin?: string; kind?: string; phone?: string; address?: string }>;
     cylinders?: Array<{
       shape?: string;
       serialNumber?: string;
       manufacturer?: string;
       producedAt?: string;
+      inspectedAt?: string;
       fuelType?: string;
       volumeLiters?: number;
       reducerName?: string;
@@ -816,4 +820,18 @@ export async function inspectorIdentityVideo(token:string,id:string,challengeId?
  const response=await fetch(`${API_URL}${path}`,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'});
  if(!response.ok)throw await apiError(response,path);
  return response.blob();
+}
+
+export function updateAdminInspection(token: string, id: string, body: unknown) {
+  return patch<Inspection>(`/inspections/${id}/admin-data`, body, token);
+}
+
+export async function replaceAdminInspectionPhoto(token: string, id: string, type: string, file: File) {
+  const body = new FormData();
+  body.append('type', type);
+  body.append('file', file);
+  const response = await fetch(`${API_URL}/inspections/${id}/photos`, {
+    method: 'POST', headers: { ...await diagnosticHeaders(), Authorization: `Bearer ${token}` }, body,
+  });
+  if (!response.ok) throw await apiError(response, `/inspections/${id}/photos`);
 }

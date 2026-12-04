@@ -1,5 +1,5 @@
 import { CylinderPairInput } from './cylinder-pair';
-import { QualityReviewData } from './quality-review-data';
+import { AdminInspectionData, QualityReviewData } from './quality-review-data';
 import {
   Body,
   Controller,
@@ -106,6 +106,12 @@ export class InspectionsController {
   @Roles("inspection_org", "super_admin")
   releaseQualityReview(@CurrentUser() user: RequestUser, @Param("id") id: string) {
     return this.inspections.releaseQualityReview(user,id);
+  }
+
+  @Patch(":id/admin-data")
+  @Roles("super_admin")
+  updateAdminData(@CurrentUser() user: RequestUser, @Param("id") id: string, @Body() body: AdminInspectionData) {
+    return this.inspections.updateAdminData(user, id, body);
   }
 
   @Patch(":id/review-data")

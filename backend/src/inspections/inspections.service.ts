@@ -14,7 +14,7 @@ import { cylinderProducedAt } from '../common/cylinder-date';
 import { PhotoModerationService } from '../photo-moderation/photo-moderation.service';
 import { ownerPhone as normalizeOwnerPhone } from '../common/owner-phone';
 import { ownerIdentity } from '../common/owner-identity';
-import { QualityReviewData } from './quality-review-data';
+import { AdminInspectionData, QualityReviewData } from './quality-review-data';
 import { inspectionPeriod } from '../common/inspection-period';
 import {
   BadRequestException,
@@ -416,15 +416,28 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateQualityData(user: RequestUser | undefined, id: string, input: QualityReviewData) {
+    return this.saveReviewData(user, id, input);
+  }
+
+  async updateAdminData(user: RequestUser | undefined, id: string, input: AdminInspectionData) {
+    if (!user?.roles.includes("super_admin")) throw new ForbiddenException("Редактирование доступно только администратору системы");
+    if (!input?.updatedAt || !Number.isFinite(Date.parse(input.updatedAt))) throw new BadRequestException("Обновите карточку перед редактированием");
+    return this.saveReviewData(user, id, input, input);
+  }
+
+  private async saveReviewData(user: RequestUser | undefined, id: string, input: QualityReviewData, admin?: AdminInspectionData) {
     const inspection = await this.assertInspectionAccess(id,user);
-    await this.claimQualityReview(user,id);
-    if (inspection.status !== "submitted") throw new BadRequestException("Исправления доступны только на этапе контроля качества");
+    if (!admin) {
+      await this.claimQualityReview(user,id);
+      if (inspection.status !== "submitted") throw new BadRequestException("Исправления доступны только на этапе контроля качества");
+    }
     const text = (value: unknown, label: string) => {
       if (typeof value !== "string" || !value.trim()) throw new BadRequestException(`Заполните: ${label}`);
       return value.trim();
     };
     const certificateNumber = this.normalizeCertificateNumber(text(input.certificateNumber,"номер свидетельства"));
     if (!certificateNumber) throw new BadRequestException("Введите номер свидетельства");
+    if (!input?.owner || !input.vehicle || !input.cylinder) throw new BadRequestException("Заполните владельца, автомобиль и баллон");
     const identity = ownerIdentity(input.owner);
     const ownerName = text(input.owner?.fullName,"ФИО / наименование владельца");
     const ownerAddress = text(input.owner?.address,"адрес владельца");
@@ -442,16 +455,27 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     await assertSecondCylinderUnique(this.prisma,pair,inspection.vehicleId);
     const year = input.vehicle.year;
     if (year != null && (!Number.isInteger(year) || year < 1900 || year > 2100)) throw new BadRequestException("Некорректный год автомобиля");
+    const location = admin ? {
+      address: text(admin.address,"адрес места инспекции"),
+      lat: admin.lat == null ? null : this.coordinate(admin.lat,-90,90),
+      lng: admin.lng == null ? null : this.coordinate(admin.lng,-180,180),
+      notes: admin.notes?.trim() || null,
+      inspectorName: admin.inspectorName?.trim() || null,
+    } : {};
+    if (admin && (location.lat === undefined || location.lng === undefined || (location.lat == null) !== (location.lng == null))) throw new BadRequestException("Укажите корректные широту и долготу вместе");
     await this.prisma.$transaction(async tx => {
-      const current = await tx.inspection.findUnique({where:{id},include:{vehicle:{include:{owners:{include:{user:true}},cylinders:true}}}});
-      if (!current || current.status !== "submitted") throw new BadRequestException("Этап инспекции изменился. Обновите карточку");
+      if (admin) await tx.$queryRaw`SELECT id FROM "Inspection" WHERE id=${id} FOR UPDATE`;
+      const current = await tx.inspection.findUnique({where:{id},include:{vehicle:{include:{owners:admin ? true : {include:{user:true}},cylinders:true}},...(admin ? {photos:true,certificate:true} : {})}});
+      if (!current || (!admin && current.status !== "submitted")) throw new BadRequestException("Этап инспекции изменился. Обновите карточку");
+      if (admin && current.updatedAt.toISOString() !== new Date(admin.updatedAt).toISOString()) throw new ConflictException("Инспекция изменилась. Обновите карточку перед сохранением");
       const used = await tx.inspection.findUnique({where:{organizationId_certificateNumber:{organizationId:inspection.organizationId,certificateNumber}}});
       const certificate = await tx.certificate.findUnique({where:{organizationId_number:{organizationId:inspection.organizationId,number:certificateNumber}}});
-      if ((used && used.id !== id) || certificate) throw new BadRequestException("Этот номер свидетельства уже используется в этом инспекционном органе");
+      if ((used && used.id !== id) || (certificate && (!admin || certificate.inspectionId !== id))) throw new BadRequestException("Этот номер свидетельства уже используется в этом инспекционном органе");
       const manufacturer = input.cylinder.manufacturer?.trim() || "Не указан";
       const shape = requiredCylinderShape(input.cylinder.shape);
       await assertCylinderAvailable(tx,{serialNumber,manufacturer,shape},current.vehicleId);
-      await tx.inspection.update({where:{id,status:"submitted",qualityReviewerId:user!.sub},data:{certificateNumber,...pair,qualityConfirmedAt:null,qualityConfirmedById:null,qualityDocumentUploadedAt:null,secondQualityDocumentUploadedAt:null}});
+      await tx.inspection.update({where:admin ? {id} : {id,status:"submitted",qualityReviewerId:user!.sub},data:{certificateNumber,...pair,...location,...(admin ? {} : {qualityConfirmedAt:null,qualityConfirmedById:null,qualityDocumentUploadedAt:null,secondQualityDocumentUploadedAt:null})}});
+      if (admin && current.certificate) await tx.certificate.update({where:{id:current.certificate.id},data:{number:certificateNumber,issuedAt:period.inspectedAt,validUntil:pair.secondCylinderValidUntil && pair.secondCylinderValidUntil < period.validUntil ? pair.secondCylinderValidUntil : period.validUntil,pdfObjectKey:null}});
       await tx.vehicle.update({where:{id:current.vehicleId},data:{vin,plateNumber,normalizedPlate:plateNumber.replace(/[^0-9a-zA-Zа-яА-Я]/g,"").toUpperCase(),vinLast3:vin.slice(-3),make:input.vehicle.make?.trim() || "Не указано",model:input.vehicle.model?.trim() || "Не указано",year:year ?? null}});
       const owner = current.vehicle.owners[0];
       if (!owner) throw new BadRequestException("Владелец автомобиля не найден");
@@ -461,7 +485,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
       const data = {shape,serialNumber,manufacturer,volumeLiters:input.cylinder.volumeLiters,reducerName,controlUnitName,producedAt,...period};
       if (cylinder) await tx.gasCylinder.update({where:{id:cylinder.id},data});
       else await tx.gasCylinder.create({data:{...data,vehicleId:current.vehicleId}});
-      await tx.auditLog.create({data:{actorId:user!.sub,action:"inspection.quality.data.update",entity:"inspection",entityId:id,metadata:{certificateNumber,previousCertificateNumber:current.certificateNumber,fields:["owner","vehicle","cylinder","certificateNumber","inspectionDate"]}}});
+      await tx.auditLog.create({data:{actorId:user!.sub,action:admin ? "inspection.admin.data.update" : "inspection.quality.data.update",entity:"inspection",entityId:id,metadata:{certificateNumber,previousCertificateNumber:current.certificateNumber,fields:["owner","vehicle","cylinder","certificateNumber","inspectionDate",...(admin ? ["location","notes","inspectorName"] : [])],...(admin ? {before:JSON.parse(JSON.stringify(current)),after:JSON.parse(JSON.stringify(input))} : {})}}});
     }).catch(certificateNumberConflict);
     return this.detail(id,user);
   }
@@ -717,14 +741,17 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     location: { lat?: number | string; lng?: number | string } = {},
   ) {
     const inspection = await this.assertInspectionAccess(id, user);
+    const admin = user?.roles.includes("super_admin") === true;
     const isCertificate = ["certificate_document","certificate_document_2"].includes(type);
     const qualityUploadField = type === "certificate_document_2" ? "secondQualityDocumentUploadedAt" : "qualityDocumentUploadedAt";
     if (!["cylinder_label","cylinder_label_2","cylinder_work_record_2","cylinder_inspection_report_2","vehicle_photo","tech_passport","tech_passport_back","applicant_application","applicant_questionnaire","gas_work_record","cylinder_work_record","gas_inspection_report","cylinder_inspection_report","certificate_document","certificate_document_2","photo"].includes(type)) throw new BadRequestException("Неизвестный тип документа");
-    if (["gas_work_record","cylinder_work_record","gas_inspection_report","cylinder_inspection_report","cylinder_work_record_2","cylinder_inspection_report_2"].includes(type)) {
+    if (!admin && ["gas_work_record","cylinder_work_record","gas_inspection_report","cylinder_inspection_report","cylinder_work_record_2","cylinder_inspection_report_2"].includes(type)) {
       const qualityMember = await this.prisma.organizationMember.findFirst({where:{organizationId:inspection.organizationId,userId:user?.sub,role:"quality_control"}});
       if (qualityMember) throw new ForbiddenException("Контроль качества не может изменять рабочие записи и отчеты инспекции");
     }
-    if (isCertificate) {
+    if (admin) {
+      // System administrator may replace documents at any stage without changing approval.
+    } else if (isCertificate) {
       await this.claimQualityReview(user,id);
       if (inspection.status !== "submitted") throw new BadRequestException("Свидетельство загружается на этапе контроля качества");
     } else if (inspection.status === "submitted" && ["cylinder_label", "cylinder_label_2", "vehicle_photo", "tech_passport", "tech_passport_back", "applicant_application", "applicant_questionnaire"].includes(type)) {
@@ -762,8 +789,8 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
       }
       throw error;
     }
-    const lat = this.coordinate(location.lat, -90, 90);
-    const lng = this.coordinate(location.lng, -180, 180);
+    const lat = this.coordinate(location.lat ?? (admin ? inspection.lat ?? undefined : undefined), -90, 90);
+    const lng = this.coordinate(location.lng ?? (admin ? inspection.lng ?? undefined : undefined), -180, 180);
     const pdf = file.buffer.subarray(0,5).toString()==='%PDF-';
     const extension = pdf ? 'pdf' : (file.originalname.split(".").pop()?.toLowerCase() ?? "bin");
     const objectKey = `inspections/${id}/${type}-${randomUUID()}.${extension}`;
@@ -790,8 +817,18 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
       // Recheck access/status after the lock, since moderation may have taken time.
       const locked = await tx.inspection.update({where:{id},data:{updatedAt:new Date()}});
       if (locked.status !== inspection.status || locked.secondCylinderSerial !== inspection.secondCylinderSerial || locked.usesTwoCylinders !== inspection.usesTwoCylinders) throw new ConflictException("Инспекция изменилась. Обновите данные перед загрузкой");
-      if (locked.status === "submitted" && locked.qualityReviewerId !== user!.sub) throw new ConflictException("Инспекцию уже проверяет другой сотрудник");
+      if (!admin && locked.status === "submitted" && locked.qualityReviewerId !== user!.sub) throw new ConflictException("Инспекцию уже проверяет другой сотрудник");
       const existing = await tx.inspectionPhoto.findFirst({where:{inspectionId:id,type,checksum,cylinderSerial:photoData.cylinderSerial},orderBy:{createdAt:"desc"}});
+      if (admin) {
+        const before = await tx.inspectionPhoto.findMany({where:{inspectionId:id,type}});
+        // Files remain in storage and their previous metadata is retained in the audit.
+        await tx.inspectionPhoto.deleteMany({where:{inspectionId:id,type}});
+        const saved = await tx.inspectionPhoto.create({data:photoData});
+        if (isCertificate) await tx.inspection.update({where:{id},data:{[qualityUploadField]:new Date()}});
+        await tx.auditLog.create({data:{actorId:user!.sub,action:"inspection.admin.photo.replace",entity:"inspection",entityId:id,metadata:{before:JSON.parse(JSON.stringify(before)),photoId:saved.id,fileId:storedObject.id,type,objectKey,lat,lng}}});
+        if(moderation.moderationStatus==='manual_review') await notifyPhotoReview(tx,id,user!.sub);
+        return saved;
+      }
       if (existing) {
         const passportSlot=['tech_passport','tech_passport_back'].includes(type);
         if(passportSlot) {

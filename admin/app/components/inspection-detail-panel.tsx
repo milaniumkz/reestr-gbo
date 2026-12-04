@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { AdminInspectionEditor } from './admin-inspection-editor';
 import { SecondCylinderInfo } from './second-cylinder-info';
 import { accreditationPeriod } from '../lib/accreditation';
 import { AuditRow, Inspection } from '@/lib/api';
@@ -8,6 +10,8 @@ import { MediaViewer } from './media-viewer';
 type InspectionDetailPanelProps = {
   inspection: Inspection;
   audit: AuditRow[];
+  adminToken?: string;
+  onSaved: (value: Inspection) => void;
   onClose: () => void;
 };
 
@@ -15,16 +19,21 @@ export function InspectionDetailPanel({
   inspection,
   audit,
   onClose,
+  adminToken,
+  onSaved,
 }: InspectionDetailPanelProps) {
+  const [editing, setEditing] = useState(false);
   const owner = inspection.vehicle?.owners?.[0];
   const cylinder = inspection.vehicle?.cylinders?.[0];
 
   return (
     <section className="detailPanel">
       <div className="tableHeader">
-        <h2>Инспекция {inspection.certificate?.number ?? inspection.id.slice(0, 8)}</h2>
+        <h2>Инспекция {inspection.certificate?.number ?? inspection.certificateNumber ?? inspection.id.slice(0, 8)}</h2>
         <button className="smallButton" type="button" onClick={onClose}>Назад</button>
       </div>
+      {adminToken && <button type="button" onClick={() => setEditing(!editing)}>{editing ? 'Скрыть редактирование' : 'Редактировать'}</button>}
+      {editing && adminToken && <AdminInspectionEditor key={inspection.id} inspection={inspection} token={adminToken} onSaved={onSaved} onCancel={() => setEditing(false)} />}
       <div className="detailGrid">
         <Info label="Статус" value={statusLabel(inspection.status)} />
         <Info label="Свидетельство" value={inspection.certificate?.number ?? inspection.certificateNumber ?? '-'} />

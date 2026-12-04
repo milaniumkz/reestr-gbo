@@ -1803,6 +1803,12 @@ export default function AdminDashboard() {
           <InspectionDetailPanel
             inspection={selectedInspection}
             audit={selectedInspectionAudit}
+            adminToken={user?.roles.includes('super_admin') && token ? token : undefined}
+            onSaved={(value) => {
+              setSelectedInspection(value);
+              setInspections(rows => rows.map(row => row.id === value.id ? value : row));
+              if (token) getAuditRowsPage(token, { entity: 'inspection', entityId: value.id, page: '1', limit: '50' }).then(rows => setSelectedInspectionAudit(rows.items)).catch(() => {});
+            }}
             onClose={closeDetails}
           />
         )}
