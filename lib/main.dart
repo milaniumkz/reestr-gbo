@@ -589,10 +589,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _releaseDraftEditor(String owner, String id) {
     return _draftReleases.putIfAbsent(
       id,
-      () => _finishDraftRelease(
-        owner,
-        id,
-      ).whenComplete(() => _draftReleases.remove(id)),
+      () => _finishDraftRelease(owner, id).whenComplete(() {
+        _draftReleases.remove(id);
+      }),
     );
   }
 
