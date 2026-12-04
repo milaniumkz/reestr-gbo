@@ -1,3 +1,4 @@
+import {InspectorDraftData} from './save-inspector-draft';
 import { CylinderPairInput } from './cylinder-pair';
 import { AdminInspectionData, QualityReviewData } from './quality-review-data';
 import {
@@ -51,6 +52,12 @@ export class InspectionsController {
   @Roles("inspection_org", "operator", "super_admin")
   resolveLocation(@Body() body: { lat?: number | string; lng?: number | string }) {
     return this.inspections.resolveLocation(body);
+  }
+
+  @Post("draft-save")
+  @Roles("inspection_org")
+  saveDraft(@CurrentUser() user: RequestUser, @Body() body: InspectorDraftData) {
+    return this.inspections.saveInspectorDraft(user,body);
   }
 
   @Post(":id/location/resolve")

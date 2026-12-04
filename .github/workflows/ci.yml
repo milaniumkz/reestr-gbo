@@ -201,4 +201,7 @@ jobs:
       - run: node scripts/test-draft-migration.cjs
         env:
           DRAFT_MIGRATION_TEST: isolated-only
+      - run: npx tsx scripts/test-atomic-draft.ts
+        env:
+          DRAFT_MIGRATION_TEST: isolated-only
       - run: npx prisma migrate deploy
