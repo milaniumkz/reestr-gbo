@@ -1,3 +1,4 @@
+import 'data/inspection_position.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'identity/inspector_identity_page.dart';
@@ -535,6 +536,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Timer? _remoteDraftTimer;
   Future<void> _remoteDraftQueue = Future.value();
   bool _draftConflict = false;
+  final _draftSyncErrors = <String, String>{};
   bool _openingDraft = false;
   int? _correctionReturnStep;
   bool _lastDraftLocalSaveOk = true;
@@ -858,7 +860,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           'ownerId': ownerId,
           'ownerName': ownerName,
           'correctionReturnStep': _correctionReturnStep,
-          'inspectionPosition': _inspectionLocation.position?.toJson(),
+          'inspectionPosition': inspectionPositionJson(
+            _inspectionLocation.position,
+          ),
           'inspectionAddress': _inspectionLocation.address,
           'ownerPhone': ownerPhone,
           'ownerAddress': ownerAddress,
@@ -893,12 +897,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           'packageDocumentNames': {...packageDocumentNames},
           'packageDocumentUploaded': {...packageDocumentUploaded},
           'photoReviewNotices': {..._photoReviewNotices},
-          'cylinderPhotoPosition': cylinderPhotoPosition?.toJson(),
-          'vehiclePhotoPosition': vehiclePhotoPosition?.toJson(),
-          'techPassportPhotoPosition': techPassportPhotoPosition?.toJson(),
+          'cylinderPhotoPosition': inspectionPositionJson(
+            cylinderPhotoPosition,
+          ),
+          'vehiclePhotoPosition': inspectionPositionJson(vehiclePhotoPosition),
+          'techPassportPhotoPosition': inspectionPositionJson(
+            techPassportPhotoPosition,
+          ),
           'packageDocumentPositions': {
             for (final e in packageDocumentPositions.entries)
-              e.key: e.value.toJson(),
+              if (inspectionPositionJson(e.value) != null)
+                e.key: inspectionPositionJson(e.value),
           },
         },
         files: {
@@ -911,6 +920,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
 
   Future<void> _persistInspectionRecovery({
     bool immediateRemote = false,
+    bool retryRemote = false,
   }) async {
     if (!_canRecover ||
         _restoringRecovery ||
@@ -934,7 +944,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       _remoteDraftTimer?.cancel();
       if (kIsWeb) {
         if (immediateRemote || screen < 15 || screen > 23) {
-          _queueDraftSync(owner, snapshot);
+          _queueDraftSync(owner, snapshot, retry: retryRemote);
         } else {
           _remoteDraftTimer = Timer(
             const Duration(seconds: 2),
@@ -944,7 +954,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       if (screen < 15 || screen > 23) unawaited(_loadSavedDrafts());
     } catch (_) {
-      if (kIsWeb) _queueDraftSync(owner, snapshot);
+      if (kIsWeb) _queueDraftSync(owner, snapshot, retry: retryRemote);
       if (mounted && !_recoveryWarningShown) {
         _recoveryWarningShown = true;
         setState(
@@ -963,10 +973,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _draftGenerations = <String, int>{};
   final _snapshotGenerations = Expando<int>();
 
-  void _queueDraftSync(String owner, InspectionRecoverySnapshot snapshot) {
-    if (!kIsWeb || _draftConflict) return;
+  void _queueDraftSync(
+    String owner,
+    InspectionRecoverySnapshot snapshot, {
+    bool retry = false,
+  }) {
+    if (!kIsWeb || (_draftConflict && !retry)) return;
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
-      if (!mounted || currentUser?.id != owner || _draftConflict) return;
+      if (!mounted || currentUser?.id != owner || (_draftConflict && !retry)) {
+        return;
+      }
       final f = {...snapshot.fields}..remove('remoteVersion');
       final id = f['localDraftId'] as String?;
       final org = f['organizationId'] as String?;
@@ -1061,6 +1077,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
         if (mounted && currentUser?.id == owner) {
           await _recovery.markVersion(owner, id, version);
+          if (_localDraftId == id) _draftConflict = false;
+          _draftSyncErrors.remove(id);
           if (_snapshotGenerations[snapshot] == _draftGenerations[id]) {
             _fullySyncedDraftIds.add(id);
           }
@@ -1068,11 +1086,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
       } catch (error) {
         if (mounted && currentUser?.id == owner && _localDraftId == id) {
-          setState(
-            () => apiState = error is ApiException && error.statusCode == 409
-                ? draftSyncConflictMessage
-                : 'Черновик сохранён на телефоне. Пока не удалось сохранить его на сервере.',
-          );
+          final message = error is ApiException
+              ? (error.statusCode == 409
+                    ? draftSyncConflictMessage
+                    : error.message)
+              : 'Черновик сохранён на телефоне. Пока не удалось сохранить его на сервере.';
+          _draftSyncErrors[id] = message;
+          setState(() => apiState = message);
           if (error is ApiException && error.statusCode == 409) {
             _draftConflict = true;
           }
@@ -2926,7 +2946,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (kIsWeb && !AppEnvironment.isDemo) {
       final owner = currentUser?.id;
       final privateId = _localDraftId ??= newInspectionDraftId();
-      await _persistInspectionRecovery(immediateRemote: true);
+      await _persistInspectionRecovery(
+        immediateRemote: true,
+        retryRemote: true,
+      );
       await _remoteDraftQueue.timeout(const Duration(seconds: 100));
       if (!mounted || currentUser?.id != owner || _localDraftId != privateId) {
         throw StateError('Заполнение инспекции прервано');
@@ -3112,7 +3135,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     final id = _localDraftId ??= newInspectionDraftId();
     setState(() => _inspectionSubmitting = true);
     try {
-      await _persistInspectionRecovery(immediateRemote: true);
+      await _persistInspectionRecovery(
+        immediateRemote: true,
+        retryRemote: true,
+      );
       if (kIsWeb) await _remoteDraftQueue.timeout(const Duration(seconds: 100));
       if (!mounted ||
           currentUser?.id != owner ||
@@ -3125,7 +3151,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           : _lastDraftLocalSaveOk);
       if (!saved) {
         throw StateError(
-          'Не удалось сохранить черновик на сервере. Не закрывайте страницу и повторите сохранение.',
+          _draftSyncErrors[id] ??
+              'Не удалось сохранить черновик на сервере. Не закрывайте страницу и повторите сохранение.',
         );
       }
       _leaveSavedInspection('Инспекция сохранена в черновики');

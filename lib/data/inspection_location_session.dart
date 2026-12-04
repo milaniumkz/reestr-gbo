@@ -1,3 +1,4 @@
+import 'inspection_position.dart';
 import 'package:geolocator/geolocator.dart';
 
 /// One inspection point shared by the form and its photos. Restore this point
@@ -6,12 +7,15 @@ class InspectionLocationSession {
   InspectionLocationSession({
     required this.locate,
     required this.resolve,
-    this.position,
+    Position? position,
     this.address = '',
-  });
+  }) : _position = normalizeInspectionPosition(position);
   final Future<Position?> Function(bool allowPrompt) locate;
   final Future<String> Function(Position position) resolve;
-  Position? position;
+  Position? _position;
+  Position? get position => _position;
+  set position(Position? value) =>
+      _position = normalizeInspectionPosition(value);
   String address;
   Future<Position?>? _positionRequest;
   Future<String>? _addressRequest;
@@ -30,7 +34,7 @@ class InspectionLocationSession {
     }
     return _positionRequest = locate(allowPrompt).then((value) {
       position = value;
-      return value;
+      return position;
     });
   }
 
