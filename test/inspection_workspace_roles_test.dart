@@ -115,4 +115,59 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets(
+    'a single-role manager retains the existing XLSX actions without a workspace selector',
+    (t) async {
+      final api = ApiClient(
+        baseUrl: 'https://synthetic',
+        httpClient: MockClient((r) async {
+          dynamic result = {'items': []};
+          if (r.url.path == '/auth/refresh') {
+            result = {
+              'accessToken': 'test',
+              'refreshToken': 'refresh',
+              'user': {
+                'sub': 'employee',
+                'phone': '+77000000000',
+                'roles': ['inspection_org'],
+              },
+            };
+          }
+          if (r.url.path == '/auth/identity/status') {
+            result = {'required': false, 'verified': true};
+          }
+          if (r.url.path == '/organizations') {
+            result = {
+              'items': [
+                {
+                  'id': 'org',
+                  'bin': '123456789012',
+                  'type': 'inspection_org',
+                  'name': 'Test IO',
+                  'status': 'active',
+                  'members': [
+                    {'id': 'admin', 'userId': 'employee', 'role': 'admin'},
+                  ],
+                },
+              ],
+            };
+          }
+          return http.Response(
+            jsonEncode(result),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: ErsiDemo(repositories: AppRepositories(api: api)),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+      expect(find.text('Загрузить XLSX свидетельство'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 }

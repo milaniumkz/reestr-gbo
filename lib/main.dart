@@ -8278,7 +8278,7 @@ class _InspectorHome extends StatelessWidget {
             ),
             const SizedBox(height: 14),
           ],
-          if (!isQualityControl && !isManager)
+          if (!isQualityControl && (!isManager || workspacePicker == null))
             _GreenHero(
               title: 'Инспекции ГБО',
               subtitle: 'создание и фотофиксация свидетельств',
@@ -8328,7 +8328,7 @@ class _InspectorHome extends StatelessWidget {
                 onTap: () => onOpenInspection(item),
               ),
           ],
-          if (!isQualityControl && !isManager) ...[
+          if (!isQualityControl && (!isManager || workspacePicker == null)) ...[
             const SizedBox(height: 12),
             _PrimaryButton(
               text: 'Новая инспекция',
