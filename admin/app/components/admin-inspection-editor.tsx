@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { Inspection, getInspectionDetail, updateAdminInspection, replaceAdminInspectionPhoto } from '@/lib/api';
 import { fileTypeLabel } from '../lib/labels';
 
@@ -22,6 +22,7 @@ export function AdminInspectionEditor({ inspection, token, onSaved, onCancel }: 
   const [current, setCurrent] = useState(inspection);
   const [slot, setSlot] = useState('vehicle_photo');
   const [file, setFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   function field(name: string, label: string, value?: string | number | null, type = 'text', required = false) {
     return <label key={name}>{label}<input name={name} type={type} defaultValue={value ?? ''} required={required} step={type === 'number' ? 'any' : undefined} /></label>;
   }
@@ -52,7 +53,7 @@ export function AdminInspectionEditor({ inspection, token, onSaved, onCancel }: 
     try {
       await replaceAdminInspectionPhoto(token, inspection.id, slot, file);
       const result = await getInspectionDetail(token, inspection.id);
-      setCurrent(result); onSaved(result); setFile(null); setSaved('Файл загружен. Остальные поля формы сохраните отдельной кнопкой.');
+      setCurrent(result); onSaved(result); setFile(null); if (fileInput.current) fileInput.current.value = ''; setSaved('Файл загружен. Остальные поля формы сохраните отдельной кнопкой.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось загрузить файл'); }
     finally { setBusy(false); }
   }
@@ -107,7 +108,7 @@ export function AdminInspectionEditor({ inspection, token, onSaved, onCancel }: 
     <p>Замена обновит все вложения выбранного типа. Старые оригиналы сохранятся на сервере в истории действий. Для второго баллона сначала сохраните его данные.</p>
     <fieldset disabled={busy}>
       <label>Тип файла<select aria-label="Тип файла" value={slot} onChange={e => setSlot(e.target.value)}>{[...slots, ...(current.usesTwoCylinders ? secondSlots : [])].map(type => <option key={type} value={type}>{fileTypeLabel(type)}</option>)}</select></label>
-      <input key={saved} type="file" accept="image/*,application/pdf" onChange={e => setFile(e.target.files?.[0] ?? null)} aria-label="Новый файл" />
+      <input ref={fileInput} type="file" accept="image/*,application/pdf" onChange={e => setFile(e.target.files?.[0] ?? null)} aria-label="Новый файл" />
       <button type="button" disabled={!file} onClick={upload}>Загрузить файл</button>
     </fieldset>
   </section>;
