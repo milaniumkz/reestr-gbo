@@ -31,16 +31,21 @@ describe('retry inspection creation after a lost response',()=>{
  });
  it('allows a recovered form with the same VIN through the owner step without declaring the number unused',async()=>{
   const f=fixture();
-  expect(await f.service.certificateNumberAvailability(input.certificateNumber,undefined,actor,'org',' testvin ')).toEqual({available:false,resumable:true});
+  expect(await f.service.certificateNumberAvailability(input.certificateNumber,undefined,actor,'org',' testvin ')).toEqual({available:false,resumable:true,inspectionId:'existing'});
   expect(f.update).not.toHaveBeenCalled();
  });
  it.each([{createdById:'another-inspector'},{status:'submitted'},{status:'approved'}])('keeps the number blocked on the owner step for %j',async(overrides)=>{
   const f=fixture(overrides);
   expect(await f.service.certificateNumberAvailability(input.certificateNumber,undefined,actor,'org','TESTVIN')).toEqual({available:false});
  });
- it('keeps the number blocked when VIN is different or absent',async()=>{
+ it('resumes the owned unfinished record even before VIN entry or after its correction',async()=>{
   const f=fixture();
-  for(const vin of ['OTHER',undefined])expect(await f.service.certificateNumberAvailability(input.certificateNumber,undefined,actor,'org',vin)).toEqual({available:false});
+  for(const vin of ['OTHER',undefined])expect(await f.service.certificateNumberAvailability(input.certificateNumber,undefined,actor,'org',vin)).toEqual({available:false,resumable:true,inspectionId:'existing'});
+ });
+ it('also resumes an owned rejected draft by its original ID without VIN entry',async()=>{
+  const f=fixture({status:'rejected'});
+  expect(await f.service.certificateNumberAvailability(input.certificateNumber,undefined,actor,'org')).toEqual({available:false,resumable:true,inspectionId:'existing'});
+  expect(f.db.vehicle.findUnique).not.toHaveBeenCalled();
  });
  it('never resumes a draft with an issued certificate',async()=>{
   const f=fixture();f.db.certificate.findUnique.mockResolvedValue({id:'issued'});

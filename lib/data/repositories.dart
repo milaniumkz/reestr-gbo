@@ -635,12 +635,29 @@ class InspectionRepository {
     String? inspectionId,
     String? vehicleVin,
     required String organizationId,
+  }) async => (await checkCertificateNumber(
+    number,
+    inspectionId: inspectionId,
+    vehicleVin: vehicleVin,
+    organizationId: organizationId,
+  )).allowed;
+
+  Future<({bool allowed, String? resumeInspectionId})> checkCertificateNumber(
+    String number, {
+    String? inspectionId,
+    String? vehicleVin,
+    required String organizationId,
   }) async {
-    if (AppEnvironment.isDemo) return true;
+    if (AppEnvironment.isDemo) return (allowed: true, resumeInspectionId: null);
     final response = await _api.getJson(
       '/inspections/certificate-number/${Uri.encodeComponent(number)}/availability?organizationId=${Uri.encodeQueryComponent(organizationId)}${inspectionId == null ? '' : '&inspectionId=${Uri.encodeQueryComponent(inspectionId)}'}${vehicleVin == null || vehicleVin.trim().isEmpty ? '' : '&vehicleVin=${Uri.encodeQueryComponent(vehicleVin.trim().toUpperCase())}'}',
     );
-    return response['available'] == true || response['resumable'] == true;
+    return (
+      allowed: response['available'] == true || response['resumable'] == true,
+      resumeInspectionId: response['resumable'] == true
+          ? response['inspectionId'] as String?
+          : null,
+    );
   }
 
   Future<List<InspectionSummary>> list({int limit = 20}) async {

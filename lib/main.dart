@@ -1224,20 +1224,29 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     Map<String, dynamic> fields,
     Map<String, dynamic> files,
   ) {
+    final linked =
+        fields['draftInspectionId'] is String &&
+        (fields['draftInspectionId'] as String).isNotEmpty;
     for (final pair in [
-      ('primary_cylinder', 'cylinderPhotoName'),
-      ('primary_vehicle', 'vehiclePhotoName'),
-      ('primary_tech', 'techPassportPhotoName'),
+      ('primary_cylinder', 'cylinderPhotoName', 'cylinderPhotoUploaded'),
+      ('primary_vehicle', 'vehiclePhotoName', 'vehiclePhotoUploaded'),
+      ('primary_tech', 'techPassportPhotoName', 'techPassportPhotoUploaded'),
     ]) {
       if ((fields[pair.$2] as String?)?.isNotEmpty == true &&
-          !files.containsKey(pair.$1)) {
+          !files.containsKey(pair.$1) &&
+          !(linked && fields[pair.$3] == true)) {
         return false;
       }
     }
+    final uploaded = fields['packageDocumentUploaded'] as Map? ?? {};
     for (final type in (fields['packageDocumentNames'] as Map? ?? {}).keys) {
       if (type == 'applicant_questionnaire') continue;
-      if (!files.containsKey(type)) return false;
+      if (!files.containsKey(type) && !(linked && uploaded[type] == true)) {
+        return false;
+      }
     }
+    // Existing inspection attachments are loaded through the owned business
+    // record on resume; submission still checks actual server readiness.
     return true;
   }
 
@@ -3584,15 +3593,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _ownerNextBusy = true;
     setState(() => apiState = 'Проверка номера свидетельства');
     try {
-      final available = await repositories.inspections
-          .isCertificateNumberAvailable(
+      final availability = await repositories.inspections
+          .checkCertificateNumber(
             number,
             inspectionId: inspectionId,
             vehicleVin: vin,
             organizationId: await _inspectionOrganizationId(),
           );
       if (!stillCurrent()) return;
-      if (!available) {
+      if (!availability.allowed) {
         if (mounted) {
           setState(
             () => apiState =
@@ -3600,6 +3609,22 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           );
         }
         return;
+      }
+      InspectionSummary? resumed;
+      if (inspectionId == null && availability.resumeInspectionId != null) {
+        resumed = await repositories.inspections.detail(
+          availability.resumeInspectionId!,
+        );
+        if (!stillCurrent()) return;
+        if (resumed.createdById != userId ||
+            !['draft', 'rejected'].contains(resumed.status) ||
+            _normalizeCertificateNumber(resumed.certificateNumber) != number) {
+          throw StateError(
+            'Свидетельство с таким номером уже есть в этом инспекционном органе',
+          );
+        }
+        // Keep the current private form and photos. Only attach its business
+        // identity; never open a new form or replace newer entered values.
       }
       if (!AppEnvironment.isDemo) {
         if (draftInspectionId != null) {
@@ -3612,6 +3637,55 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
       }
       if (!stillCurrent()) return;
+      if (resumed != null) {
+        draftInspectionId = resumed.id;
+        draftVehicleId = resumed.vehicleId;
+        selectedInspection = resumed;
+        if (vehicleVin.trim().isEmpty) vehicleVin = resumed.vehicleVin;
+        if (vehiclePlate.trim().isEmpty) vehiclePlate = resumed.vehiclePlate;
+        if (vehicleMakeModel.trim().isEmpty) {
+          vehicleMakeModel = resumed.vehicleName;
+        }
+        if (vehicleYear.trim().isEmpty) vehicleYear = resumed.vehicleYear;
+        if (ownerAddress.trim().isEmpty) ownerAddress = resumed.ownerAddress;
+        if (ownerPhone.trim().isEmpty) ownerPhone = resumed.ownerPhone;
+        if (cylinderNumber.trim().isEmpty) {
+          cylinderNumber = resumed.cylinderSerial;
+          cylinderShape = resumed.cylinderShape;
+          cylinderMaker = resumed.cylinderManufacturer;
+          cylinderVolume = resumed.cylinderVolume;
+          reducerName = resumed.reducerName;
+          controlUnitName = resumed.controlUnitName;
+          cylinderFuel = resumed.cylinderFuelType;
+          cylinderProductionDate = resumed.cylinderProducedAt;
+          usesTwoCylinders = resumed.usesTwoCylinders;
+          secondCylinderNumber = resumed.secondCylinderSerial;
+          secondCylinderValues = resumed.secondCylinder.formValues;
+        }
+        final types = resumed.files.map((file) => file.type).toSet();
+        if (cylinderPhotoBytes?.isNotEmpty != true &&
+            types.contains('cylinder_label')) {
+          cylinderPhotoUploaded = true;
+        }
+        if (vehiclePhotoBytes?.isNotEmpty != true &&
+            types.contains('vehicle_photo')) {
+          vehiclePhotoUploaded = true;
+        }
+        if (techPassportPhotoBytes?.isNotEmpty != true &&
+            types.contains('tech_passport')) {
+          techPassportPhotoUploaded = true;
+        }
+        for (final file in resumed.files) {
+          if (_inspectionPackageDocuments.containsKey(file.type) &&
+              packageDocumentBytes[file.type]?.isNotEmpty != true) {
+            packageDocumentUploaded[file.type] = true;
+            packageDocumentNames.putIfAbsent(
+              file.type,
+              () => inspectionRequiredLabels[file.type] ?? file.type,
+            );
+          }
+        }
+      }
       setState(() => apiState = '');
       go(16);
       await _persistInspectionRecovery(immediateRemote: true);
