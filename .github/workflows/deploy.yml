@@ -40,6 +40,7 @@ on:
           - photo-moderation-status
           - publish-inspection-drafts
           - publish-backend-patch
+          - correct-number-11079
           - publish-backup-safety
           - resume-checked-release
           - status
@@ -239,6 +240,7 @@ jobs:
             photo-moderation-status) bash ops/photo-moderation-status.sh ;;
             publish-inspection-drafts) bash ops/publish-inspection-drafts.sh ;;
             publish-backend-patch) bash ops/publish-backend-patch.sh ;;
+            correct-number-11079) bash ops/correct-number-11079.sh "${{ github.event.inputs.phone_change_mode }}" ;;
             publish-backup-safety) bash ops/publish-backup-safety.sh ;;
             deploy-admin) DEPLOY_COMPONENTS=admin bash ops/deploy-production.sh "$(git rev-parse HEAD)" ;;
             deploy-services) DEPLOY_COMPONENTS=services bash ops/deploy-production.sh "$(git rev-parse HEAD)" ;;
