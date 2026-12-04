@@ -543,6 +543,80 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   bool _startingInspection = false;
   int _inspectionIntent = 0;
 
+  final _draftAuthors = <String, String>{};
+  final _draftAuthorNames = <String, String>{};
+  final _draftEditors = <String, String>{};
+  final _releasedDraftIds = <String>{};
+  final _draftReleases = <String, Future<void>>{};
+  String? _activeEditingDraftId;
+  Timer? _draftLeaseTimer;
+
+  void _ensureDraftToken(String owner, String id) {
+    final token =
+        repositories.api.draftEditorTokens[id] ??
+        draftEditorToken(owner, id) ??
+        newInspectionDraftId();
+    repositories.api.draftEditorTokens[id] = token;
+    rememberDraftEditorToken(owner, id, token);
+  }
+
+  void _startDraftLease(String owner, String id) {
+    if (_draftReleases.containsKey(id)) return;
+    _activeEditingDraftId = id;
+    _releasedDraftIds.remove(id);
+    _draftLeaseTimer?.cancel();
+    _draftLeaseTimer = Timer.periodic(const Duration(seconds: 45), (_) async {
+      if (!mounted || currentUser?.id != owner || _activeEditingDraftId != id) {
+        return;
+      }
+      try {
+        await repositories.inspections.claimDraft(id, heartbeat: true);
+      } catch (error) {
+        if (error is ApiException &&
+            error.statusCode == 409 &&
+            mounted &&
+            _activeEditingDraftId == id) {
+          _draftLeaseTimer?.cancel();
+          setState(() {
+            _draftConflict = true;
+            apiState = error.message;
+          });
+        }
+      }
+    });
+  }
+
+  Future<void> _releaseDraftEditor(String owner, String id) {
+    return _draftReleases.putIfAbsent(
+      id,
+      () => _finishDraftRelease(
+        owner,
+        id,
+      ).whenComplete(() => _draftReleases.remove(id)),
+    );
+  }
+
+  Future<void> _finishDraftRelease(String owner, String id) async {
+    if (_activeEditingDraftId == id) {
+      _activeEditingDraftId = null;
+      _draftLeaseTimer?.cancel();
+    }
+    // Capture/enqueue the final form before unlocking. No late background save
+    // may renew a lease after another inspector has opened the same draft.
+    if (_localDraftId == id && _canRecover && !_finishedDraftIds.contains(id)) {
+      await _persistInspectionRecovery(immediateRemote: true);
+    }
+    _releasedDraftIds.add(id);
+    _remoteDraftTimer?.cancel();
+    _remoteDraftQueue = _remoteDraftQueue.then((_) async {
+      if (currentUser?.id != owner) return;
+      try {
+        await repositories.inspections.releaseDraft(id);
+      } catch (_) {}
+    });
+    await _remoteDraftQueue;
+  }
+
   void _rememberInspectionNavigation() {
     final owner = currentUser?.id, id = _localDraftId;
     if (_canRecover &&
@@ -553,6 +627,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       setActiveInspectionDraft(owner, id);
     } else {
       clearActiveInspectionDraft();
+      final editing = _activeEditingDraftId;
+      if (editing != null && owner != null) {
+        unawaited(_releaseDraftEditor(owner, editing));
+      }
     }
   }
 
@@ -753,6 +831,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _recoveryTimer?.cancel();
     _remoteDraftTimer?.cancel();
     _qualityQueueTimer?.cancel();
+    _draftLeaseTimer?.cancel();
     repositories.onSessionInvalidated = null;
     configureWebUpdates(null);
     setWebPushAvailable(false);
@@ -825,6 +904,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   void _forgetDraftAccount() {
+    final owner = currentUser?.id, editing = _activeEditingDraftId;
+    if (owner != null && editing != null) {
+      unawaited(_releaseDraftEditor(owner, editing));
+    }
+    _draftLeaseTimer?.cancel();
+    _activeEditingDraftId = null;
     _inspectionIntent++;
     clearActiveInspectionDraft();
     _remoteDraftTimer?.cancel();
@@ -998,7 +1083,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     InspectionRecoverySnapshot snapshot, {
     bool retry = false,
   }) {
-    if (!kIsWeb || (_draftConflict && !retry)) return;
+    if (!kIsWeb ||
+        (_draftConflict && !retry) ||
+        _releasedDraftIds.contains(snapshot.fields["localDraftId"])) {
+      return;
+    }
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
       if (!mounted || currentUser?.id != owner || (_draftConflict && !retry)) {
         return;
@@ -1007,6 +1096,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final id = f['localDraftId'] as String?;
       final org = f['organizationId'] as String?;
       if (id == null || org == null || _finishedDraftIds.contains(id)) return;
+      _ensureDraftToken(owner, id);
       _snapshotGenerations[snapshot] ??= _draftGenerations[id] ?? 0;
       final checksums = <String, String>{
         for (final file in snapshot.files.entries)
@@ -1024,7 +1114,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           write: write,
           read: () => repositories.inspections.draft(id),
           id: id,
-          owner: owner,
+          owner: _draftAuthors[id] ?? owner,
           organizationId: org,
           version: version,
           fields: f,
@@ -1060,6 +1150,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           _draftVersions[id] = version;
           _draftFieldJson[id] = encoded;
           _remoteDraftIds.add(id);
+          if (_localDraftId == id &&
+              screen >= 15 &&
+              screen <= 23 &&
+              !_releasedDraftIds.contains(id)) {
+            _startDraftLease(owner, id);
+          }
           _draftFiles[id] = Map<String, dynamic>.from(
             record['files'] as Map? ?? {},
           );
@@ -1115,7 +1211,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         if (mounted && currentUser?.id == owner && _localDraftId == id) {
           final message = error is ApiException
               ? (error.statusCode == 409
-                    ? draftSyncConflictMessage
+                    ? (error.code != null
+                          ? error.message
+                          : draftSyncConflictMessage)
                     : error.message)
               : 'Черновик сохранён на телефоне. Пока не удалось сохранить его на сервере.';
           _draftSyncErrors[id] = message;
@@ -1142,6 +1240,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         for (final row in await repositories.inspections.listDrafts()) {
           if (row['organizationId'] != org) continue;
           final id = row['id'] as String;
+          _draftAuthors[id] = row['userId'] as String? ?? owner;
+          _draftAuthorNames[id] = row['authorName'] as String? ?? '';
+          if (row['locked'] == true) {
+            _draftEditors[id] = row['editorName'] as String? ?? '';
+          } else {
+            _draftEditors.remove(id);
+          }
           _remoteDraftIds.add(id);
           final fields = Map<String, dynamic>.from(row['fields'] as Map)
             ..['remoteVersion'] = row['version'];
@@ -1170,11 +1275,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
     if (!mounted || currentUser?.id != owner) return;
     final sent = myInspections
-        .where(
-          (item) =>
-              item.createdById == owner &&
-              qualityInspectionStatuses.contains(item.status),
-        )
+        .where((item) => qualityInspectionStatuses.contains(item.status))
         .map((item) => item.id)
         .toSet();
     merged.removeWhere(
@@ -1196,11 +1297,20 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (_localDraftId != null && !_recoveryCompleted) {
       await _persistInspectionRecovery();
     }
+    final editing = _activeEditingDraftId;
+    if (editing != null && editing != draft.id) {
+      await _releaseDraftEditor(owner, editing);
+    }
     _remoteDraftTimer?.cancel();
     await _remoteDraftQueue;
     if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
       return;
     }
+    await _draftReleases[draft.id];
+    if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
+      return;
+    }
+    _releasedDraftIds.remove(draft.id);
     _openingDraft = true;
     setState(() => apiState = 'Загрузка черновика');
     try {
@@ -1209,7 +1319,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         return;
       }
       if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
-        final record = await repositories.inspections.draft(draft.id);
+        _ensureDraftToken(owner, draft.id);
+        final record = await repositories.inspections.claimDraft(draft.id);
+        if (!mounted ||
+            currentUser?.id != owner ||
+            intent != _inspectionIntent) {
+          await repositories.inspections.releaseDraft(draft.id);
+          return;
+        }
+        _draftAuthors[draft.id] = record["userId"] as String? ?? owner;
+        _startDraftLease(owner, draft.id);
         final version = (record['version'] as num).toInt();
         final localVersion =
             (local?.fields['remoteVersion'] as num?)?.toInt() ?? 0;
@@ -1249,10 +1368,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       )) {
         throw StateError('Черновик недоступен');
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && currentUser?.id == owner && intent == _inspectionIntent) {
+        final editing = _activeEditingDraftId;
+        if (editing == draft.id) {
+          _activeEditingDraftId = null;
+          _draftLeaseTimer?.cancel();
+          unawaited(repositories.inspections.releaseDraft(draft.id));
+        }
         setState(
-          () => apiState = 'Не удалось открыть черновик. Повторите попытку.',
+          () => apiState = error is ApiException
+              ? error.message
+              : 'Не удалось открыть черновик. Повторите попытку.',
         );
       }
     } finally {
@@ -1302,7 +1429,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Черновики', style: _section),
+        Text(tr(context, 'Черновики организации'), style: _section),
         for (final draft in _savedDrafts)
           _ListTileCard(
             icon: Icons.edit_note_rounded,
@@ -1313,6 +1440,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
                 : 'Новая инспекция',
             subtitle: [
               draft.fields['inspectionCertificateNumber'] ?? '',
+              _draftAuthorNames[draft.id] ?? '',
+              if (_draftEditors.containsKey(draft.id))
+                '${tr(context, 'Редактирует')}: ${_draftEditors[draft.id]}',
               _shortDateTime(draft.savedAt),
               tr(
                 context,
@@ -1321,7 +1451,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
                     : 'Сохраняется на сервере',
               ),
             ].where((v) => v.toString().isNotEmpty).join(' · '),
-            status: 'Продолжить',
+            status: _draftEditors.containsKey(draft.id)
+                ? 'Занят'
+                : 'Продолжить',
             onTap: () => _resumeSavedDraft(draft),
           ),
       ],
@@ -1345,6 +1477,45 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!current() || saved == null) return false;
       final storedId =
           saved.fields['localDraftId'] as String? ?? draftId ?? 'legacy';
+      if (kIsWeb &&
+          _remoteDraftIds.contains(storedId) &&
+          _activeEditingDraftId != storedId) {
+        await _draftReleases[storedId];
+        if (!current()) return false;
+        _ensureDraftToken(owner, storedId);
+        final record = await repositories.inspections.claimDraft(storedId);
+        if (!current()) {
+          await repositories.inspections.releaseDraft(storedId);
+          return false;
+        }
+        _draftAuthors[storedId] = record['userId'] as String? ?? owner;
+        final version = (record['version'] as num).toInt();
+        if (version > ((saved.fields['remoteVersion'] as num?)?.toInt() ?? 0)) {
+          final files = <String, List<int>>{};
+          for (final type in (record['files'] as Map? ?? {}).keys) {
+            if (type != 'applicant_questionnaire') {
+              files[type as String] = await repositories.inspections.draftFile(
+                storedId,
+                type,
+              );
+            }
+          }
+          if (!current()) {
+            await repositories.inspections.releaseDraft(storedId);
+            return false;
+          }
+          saved = InspectionRecoverySnapshot(
+            fields: {
+              ...Map<String, dynamic>.from(record['fields'] as Map),
+              'remoteVersion': version,
+            },
+            files: files,
+          );
+          await _recovery.save(owner, saved);
+        }
+        _startDraftLease(owner, storedId);
+      }
+
       if (kIsWeb &&
           saved.fields['organizationId'] ==
               _currentInspectionOrganization?.id &&
@@ -1529,7 +1700,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       _rememberInspectionNavigation();
       unawaited(_warmInspectionLocation());
       return true;
-    } catch (_) {
+    } catch (error) {
+      if (current() && error is ApiException) {
+        setState(() => apiState = error.message);
+      }
       return false;
     } finally {
       if (selection == _inspectionIntent) _restoringRecovery = false;
@@ -3142,6 +3316,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final detail = await repositories.inspections.saveInspectorDraft({
         'draftKey': privateId,
         'draftVersion': _draftVersions[privateId],
+        'draftToken': repositories.api.draftEditorTokens[privateId],
         'organizationId': organizationId,
         if (draftInspectionId != null) 'inspectionId': draftInspectionId,
         'certificateNumber': certificateNumber,
@@ -3447,7 +3622,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _goToMissingInspectionStep(message);
         return;
       }
-      await repositories.inspections.submitToQuality(inspectionId);
+      await repositories.inspections.submitToQuality(
+        inspectionId,
+        draftId: _localDraftId,
+      );
       if (!mounted || currentUser?.id != owner) return;
       await _finishQualitySubmission(owner, privateId);
     } catch (error) {
@@ -3964,6 +4142,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
         return;
       }
+      final editing = _activeEditingDraftId;
+      if (editing != null && owner != null) {
+        await _releaseDraftEditor(owner, editing);
+      }
+      if (!mounted || intent != _inspectionIntent) return;
       _localDraftId = newInspectionDraftId();
       _lastDraftStep = 15;
       _correctionReturnStep = null;

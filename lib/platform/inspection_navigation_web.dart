@@ -32,3 +32,17 @@ void clearActiveInspectionDraft() {
     html.window.sessionStorage.remove(_key);
   } catch (_) {}
 }
+
+String? draftEditorToken(String owner, String id) {
+  try {
+    return html.window.sessionStorage['ersi.draft-editor.v1:$owner:$id'];
+  } catch (_) {
+    return null;
+  }
+}
+
+void rememberDraftEditorToken(String owner, String id, String token) {
+  try {
+    html.window.sessionStorage['ersi.draft-editor.v1:$owner:$id'] = token;
+  } catch (_) {}
+}

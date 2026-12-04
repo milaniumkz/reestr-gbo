@@ -678,21 +678,27 @@ class InspectionRepository {
     String inspectionId,
     String status, {
     bool? confirmed,
+    String? draftId,
   }) async {
     final response = await _api.patchJson('/inspections/$inspectionId/status', {
       'status': status,
       'confirmed': ?confirmed,
+      'draftId': ?draftId,
+      if (draftId != null) 'draftToken': _api.draftEditorTokens[draftId],
     });
     return InspectionSummary.fromJson(response);
   }
 
   /// A lost PATCH response is not evidence that delivery failed. Confirm the
   /// actual record before retaining it as an unsent draft or reporting success.
-  Future<InspectionSummary> submitToQuality(String id) async {
+  Future<InspectionSummary> submitToQuality(
+    String id, {
+    String? draftId,
+  }) async {
     bool confirmed(InspectionSummary item) =>
         item.id == id && qualityInspectionStatuses.contains(item.status);
     try {
-      final result = await setStatus(id, 'submitted');
+      final result = await setStatus(id, 'submitted', draftId: draftId);
       if (confirmed(result)) return result;
     } catch (error, stack) {
       try {
@@ -786,6 +792,21 @@ class InspectionRepository {
     ];
   }
 
+  Future<Map<String, dynamic>> claimDraft(
+    String id, {
+    bool heartbeat = false,
+  }) => _api
+      .postJson(
+        '/inspection-drafts/$id/${heartbeat ? 'heartbeat' : 'claim'}',
+        {},
+      )
+      .timeout(const Duration(seconds: 20));
+  Future<void> releaseDraft(String id) async {
+    await _api
+        .postJson('/inspection-drafts/$id/release', {})
+        .timeout(const Duration(seconds: 15));
+  }
+
   Future<Map<String, dynamic>> draft(String id) => _api
       .getJson('/inspection-drafts/$id')
       .timeout(const Duration(seconds: 20));
@@ -867,6 +888,7 @@ class InspectionRepository {
     required List<int> bytes,
     double? lat,
     double? lng,
+    String? draftId,
   }) async {
     if (AppEnvironment.isDemo) return;
     await _api.postMultipart(
@@ -877,6 +899,9 @@ class InspectionRepository {
       contentType: _contentTypeFor(filename),
       fields: {
         'type': type,
+        'draftId': ?draftId,
+        if (draftId != null && _api.draftEditorTokens[draftId] != null)
+          'draftToken': _api.draftEditorTokens[draftId]!,
         if (lat != null) 'lat': lat.toString(),
         if (lng != null) 'lng': lng.toString(),
       },

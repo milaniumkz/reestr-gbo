@@ -12,9 +12,10 @@ import {cylinderPair,requiredCylinderShape} from './cylinder-pair';
 import {assertCylinderAvailable} from './cylinder-uniqueness';
 import {assertSecondCylinderUnique} from './second-cylinder-uniqueness';
 import {QualityReviewData} from './quality-review-data';
+import {requireDraftLease} from './draft-lease';
 
 export type InspectorDraftData = QualityReviewData & {
- draftKey:string; draftVersion:number; organizationId:string; inspectionId?:string;
+ draftKey:string; draftVersion:number; draftToken?:string; organizationId:string; inspectionId?:string;
  lat:number;lng:number;address:string;
 };
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -47,7 +48,8 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    // Lock the saved form too: a newer edit on another device must not be lost.
    await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${input.draftKey} FOR UPDATE`;
    const source=await tx.inspectionDraft.findUnique({where:{id:input.draftKey}});
-   if(!source||source.userId!==actor.sub||source.organizationId!==input.organizationId)throw new ForbiddenException('Черновик принадлежит другому инспектору');
+   if(!source||source.organizationId!==input.organizationId)throw new ForbiddenException('Нет доступа к черновику инспекционного органа');
+   await requireDraftLease(tx,actor,source.id,input.draftToken);
    if(source.version!==input.draftVersion)throw new ConflictException('Черновик изменился. Откройте его актуальную версию');
    const fields=source.fields as Record<string,unknown>;
    const linked=typeof fields.draftInspectionId==='string'?fields.draftInspectionId:undefined;
@@ -58,7 +60,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    const occupied=await tx.inspection.findUnique({where:{organizationId_certificateNumber:{organizationId:input.organizationId,certificateNumber:number}}});
    if(!current&&occupied){
     // Recover a legacy lost creation response only for this inspector's draft.
-    if(occupied.createdById!==actor.sub||!['draft','rejected'].includes(occupied.status))throw new ConflictException('Свидетельство с таким номером уже есть в этом инспекционном органе');
+    if(occupied.createdById!==source.userId||!['draft','rejected'].includes(occupied.status))throw new ConflictException('Свидетельство с таким номером уже есть в этом инспекционном органе');
     if(input.inspectionId||linked)throw new BadRequestException('Связанная инспекция не найдена');
     const occupiedVehicle=await tx.vehicle.findUniqueOrThrow({where:{id:occupied.vehicleId}});
     if(occupiedVehicle.vin.trim().toUpperCase()!==vin || occupiedVehicle.normalizedPlate!==plateNumber.replace(/[^0-9a-zA-Zа-яА-Я]/g,'').toUpperCase())throw new ConflictException('Номер уже занят вашим черновиком. Откройте существующий черновик из списка инспекций');
@@ -66,7 +68,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
     current=await tx.inspection.findUnique({where:{id:occupied.id}});
    }
    if((input.inspectionId||linked)&&!current)throw new BadRequestException('Связанная инспекция не найдена');
-   if(current&&(current.createdById!==actor.sub||current.organizationId!==input.organizationId))throw new ForbiddenException('Можно продолжить только свой черновик');
+   if(current&&current.organizationId!==input.organizationId)throw new ForbiddenException('Нет доступа к черновику инспекционного органа');
    if(current&&!['draft','rejected'].includes(current.status))throw new ConflictException('Инспекция уже отправлена. Обновите список инспекций');
    if(occupied&&occupied.id!==current?.id)throw new ConflictException('Свидетельство с таким номером уже есть в этом инспекционном органе');
    if(await tx.certificate.findUnique({where:{organizationId_number:{organizationId:input.organizationId,number}}}))throw new ConflictException('Свидетельство с таким номером уже есть в этом инспекционном органе');
@@ -95,7 +97,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    if(cylinder)await tx.gasCylinder.update({where:{id:cylinder.id},data:cylinderData});
    else await tx.gasCylinder.create({data:{vehicleId:vehicle.id,...cylinderData}});
    const data={certificateNumber:number,...pair,lat:input.lat,lng:input.lng,address};
-   const saved=current?await tx.inspection.update({where:{id:current.id},data}):await tx.inspection.create({data:{id:input.draftKey,organizationId:input.organizationId,vehicleId:vehicle.id,createdById:actor.sub,status:'draft',requireApplicantPhotos:true,...data}});
+   const saved=current?await tx.inspection.update({where:{id:current.id},data}):await tx.inspection.create({data:{id:input.draftKey,organizationId:input.organizationId,vehicleId:vehicle.id,createdById:source.userId,status:'draft',requireApplicantPhotos:true,...data}});
    await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.save',entity:'inspection',entityId:saved.id,metadata:{privateDraftId:input.draftKey,vehicleId:vehicle.id,previousVin:previous?.vin,vin,certificateNumber:number,continued:!!current,lat:input.lat,lng:input.lng,address,addressSource:"reverse_geocoding"}}});
    return saved.id;
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000});

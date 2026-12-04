@@ -8,6 +8,7 @@ datasource db {
 }
 
 model User {
+  editingDraftLeases InspectionDraftLease[]
   webPushSubscriptions WebPushSubscription[]
   inspectionDrafts InspectionDraft[]
   identityProfile InspectorIdentityProfile?
@@ -52,6 +53,7 @@ model UserRole {
 }
 
 model Session {
+  draftLeases InspectionDraftLease[]
   id          String    @id @default(uuid())
   userId      String
   identityVerifiedAt DateTime?
@@ -741,8 +743,9 @@ model InspectorIdentityChallenge {
  @@index([expiresAt,status])
 }
 
-// Private partial forms; never part of the submitted inspection/quality workflow.
+// Organization-private partial forms; separate from the submitted inspection/quality workflow.
 model InspectionDraft {
+  editLease InspectionDraftLease?
   id String @id @default(uuid())
   userId String
   organizationId String
@@ -754,6 +757,19 @@ model InspectionDraft {
   user User @relation(fields:[userId],references:[id],onDelete:Cascade)
   organization Organization @relation(fields:[organizationId],references:[id],onDelete:Cascade)
   @@index([userId,updatedAt])
+  @@index([organizationId,updatedAt])
+}
+
+model InspectionDraftLease {
+  draftId String @id
+  userId String
+  sessionId String
+  tokenHash String
+  expiresAt DateTime
+  draft InspectionDraft @relation(fields:[draftId],references:[id],onDelete:Cascade)
+  editor User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  session Session @relation(fields:[sessionId],references:[id],onDelete:Cascade)
+  @@index([expiresAt])
 }
 
 model WebPushSubscription {

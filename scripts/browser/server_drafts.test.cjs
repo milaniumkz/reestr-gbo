@@ -2,17 +2,24 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0;
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map(),leases=new Map();let submissions=0;
 async function device(owner){const c=await browser.newContext();await c.addInitScript(owner=>{for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
  await c.route('**/api/v1/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
  if(path==='/auth/refresh')value={accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}};
  if(path==='/auth/identity/status')value={required:true,verified:true};
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
- if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
+ if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>owner!=='outsider').map(x=>({...x,authorName:x.userId,locked:leases.has(x.id)&&leases.get(x.id).owner!==owner,editorName:leases.get(x.id)?.owner}))};
+ const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
+ if(leaseAction){const id=leaseAction[1],action=leaseAction[2],token=r.headers()['x-draft-editor'],held=leases.get(id);
+  if(owner==='outsider'||!rows.has(id)){status=404;value={message:'Not found'};}
+  else if(action==='release'){if(held?.owner===owner&&held?.token===token)leases.delete(id);value={ok:true};}
+  else if(held&&(held.owner!==owner||held.token!==token)){status=409;value={code:'DRAFT_IN_USE',message:'Черновик сейчас редактирует '+held.owner};}
+  else {leases.set(id,{owner,token});value=rows.get(id);}
+ }
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
-  if(method==='PUT'){const body=r.postDataJSON();if((old&&old.userId!==owner)||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);}}
-  else if(!old||old.userId!==owner){status=404;value={message:'Not found'};}
+  if(method==='PUT'){const body=r.postDataJSON();if(owner==='outsider'||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:old?.userId||owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);}}
+  else if(!old||owner==='outsider'){status=404;value={message:'Not found'};}
   else if(type&&method==='GET'){return route.fulfill({status:200,contentType:'application/octet-stream',body:blobs.get(id+'/'+type)});}
   else if(type&&method==='POST'){
    const raw=r.postDataBuffer(),boundary=r.headers()['content-type'].match(/boundary=(.*)/)[1];
@@ -39,12 +46,31 @@ try{
  }));
  assert.equal(saved.ok,true);assert.deepEqual(blobs.get(first+'/primary_tech'),original);assert.equal(submissions,0);
  console.log('PASS release update handshake waits for the private draft and original bytes to be saved');
- await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByText('ЧЕРНОВИКИ',{exact:true}).waitFor();
+ await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByText('ЧЕРНОВИКИ ОРГАНИЗАЦИИ',{exact:true}).waitFor();
  await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
  await p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true}).click();await p.keyboard.type('SECOND DRAFT');await p.keyboard.press('Tab');
  await until(()=>[...rows.values()].some(x=>x.fields.ownerName==='SECOND DRAFT'));assert.equal(rows.get(first).fields.screen,20);assert.deepEqual(blobs.get(first+'/primary_tech'),original);console.log('PASS profile/home navigation and a new inspection preserve the previous draft and exact step');
  const second=await device('inspector-a'),q=await second.newPage();await q.goto(origin+'/');await ready(q);await q.getByText('FIRST DRAFT',{exact:false}).first().click();
  await until(async()=>{const r=await q.evaluate(async()=>await window.ersiInspectionRecovery.read('inspector-a', '11111111-1111-4111-8111-111111111111'));return r&&JSON.parse(r.fields).screen===20&&r.files.some(f=>f.type==='primary_tech')});
  const restored=await q.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('inspector-a','11111111-1111-4111-8111-111111111111')).files.find(f=>f.type==='primary_tech').bytes));assert.deepEqual(Buffer.from(restored),original);console.log('PASS separate device restores the selected server draft, original image and saved photo step');
- const other=await device('inspector-b'),z=await other.newPage();await z.goto(origin+'/');await ready(z);await z.getByText('МОИ ИНСПЕКЦИИ',{exact:true}).first().waitFor();assert.equal(await z.getByText('FIRST DRAFT',{exact:false}).count(),0);assert.equal(await z.getByText('SECOND DRAFT',{exact:false}).count(),0);assert.equal(submissions,0);console.log('PASS another inspector cannot see drafts; saving never creates/submits a business inspection');
+ await q.getByText('ПРОФИЛЬ',{exact:true}).last().click();await q.getByText('ГЛАВНАЯ',{exact:true}).last().click();
+ await q.getByText('FIRST DRAFT',{exact:false}).first().click();
+ await until(async()=>q.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId==='11111111-1111-4111-8111-111111111111'));
+ await q.waitForTimeout(500);assert.equal(leases.get(first)?.owner,'inspector-a');
+ console.log('PASS immediate exit and reopen waits for the old final save/release before reacquiring the editor');
+ const other=await device('outsider'),z=await other.newPage();await z.goto(origin+'/');await ready(z);await z.getByText('МОИ ИНСПЕКЦИИ',{exact:true}).first().waitFor();assert.equal(await z.getByText('FIRST DRAFT',{exact:false}).count(),0);assert.equal(await z.getByText('SECOND DRAFT',{exact:false}).count(),0);assert.equal(submissions,0);console.log('PASS another organization cannot see drafts; saving never creates/submits a business inspection');
+ const peer=await device('inspector-b'),peerPage=await peer.newPage();await peerPage.goto(origin+'/');await ready(peerPage);
+ await peerPage.getByText('FIRST DRAFT',{exact:false}).first().click();
+ await peerPage.getByText('Черновик сейчас редактирует inspector-a',{exact:false}).waitFor();
+ assert.equal(rows.get(first).userId,'inspector-a');
+ await q.getByText('ПРОФИЛЬ',{exact:true}).last().click();
+ await until(()=>!leases.has(first));
+ await peerPage.getByText('FIRST DRAFT',{exact:false}).first().click();
+ await until(async()=>{const r=await peerPage.evaluate(async()=>window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111'));return r&&r.files.some(f=>f.type==='primary_tech')});
+ const peerOriginal=await peerPage.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111')).files.find(f=>f.type==='primary_tech').bytes));
+ assert.deepEqual(Buffer.from(peerOriginal),original);
+ await peerPage.getByText('ПРОФИЛЬ',{exact:true}).last().click();
+ await until(()=>!leases.has(first));
+ assert.equal(rows.get(first).userId,'inspector-a');assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');assert.equal(submissions,0);
+ console.log('PASS same-organization colleague claims the same UUID after release, restores exact original photo, and saves without duplicate records');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

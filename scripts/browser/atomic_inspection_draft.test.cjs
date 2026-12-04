@@ -5,7 +5,7 @@ const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
 const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-111111111111', legacy='33333333-3333-4333-8333-333333333333';
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
- try { for(const linked of [false,true]){
+ try { for(const [linked,shared] of [[false,false],[true,false],[true,true]]){
   const context=await browser.newContext({viewport:{width:430,height:1800}}), rows=new Map(), blobs=new Map();let saves=0, business=null, submitted=0, legacyWrites=0, gps=0;
   const types=['primary_cylinder','primary_vehicle','primary_tech','applicant_application','gas_work_record','cylinder_work_record','gas_inspection_report','cylinder_inspection_report'];
   await context.addInitScript(()=>{for(const[k,v]of Object.entries({accessToken:'test-access',refreshToken:'test-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true,inspectionWorkspaceRole:'inspector:22222222-2222-4222-8222-222222222222:inspector'}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));});
@@ -17,9 +17,11 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
    if(path==='/inspection-drafts')value={items:[...rows.values()]};
    if(path==='/inspections')value={items:business?[business]:[]};
    if(path==='/inspections/location/resolve'){gps++;value={address:'Астана, улица Тест 1'};}
-   const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+)|\/attach\/([^/]+))?$/);
+   const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
+ if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
+ const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+)|\/attach\/([^/]+))?$/);
    if(m){const old=rows.get(m[1]);
-    if(method==='PUT'){const b=req.postDataJSON();assert.equal(b.version,old?.version||0);value={id:m[1],userId:'inspector',organizationId:org,version:(old?.version||0)+1,fields:b.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(m[1],value);}
+    if(method==='PUT'){const b=req.postDataJSON();assert.equal(b.version,old?.version||0);value={id:m[1],userId:old?.userId||'inspector',organizationId:org,version:(old?.version||0)+1,fields:b.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(m[1],value);}
     else if(method==='DELETE'){rows.delete(m[1]);value={ok:true};}
     else if(m[3]){assert.equal(m[3],business.id);value={id:'attached'};}
     else if(m[2]&&method==='GET')return route.fulfill({body:blobs.get(m[2]),contentType:'application/octet-stream'});
@@ -32,7 +34,7 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
    if(path==='/inspections/draft-save'){
     const b=req.postDataJSON();saves++;assert.equal(b.draftKey,key);assert.equal(b.draftVersion,rows.get(key).version);assert.equal(b.vehicle.vin,'VIN-CORRECTED');assert.equal(b.cylinder.serialNumber,'33324');
     if(linked)assert.equal(b.inspectionId,legacy);
-    business={id:linked?legacy:key,organizationId:org,createdById:'inspector',status:'draft',certificateNumber:'777',vehicleId:'stable-vehicle',lat:51.1,lng:71.4,address:'Астана, улица Тест 1',vehicle:{id:'stable-vehicle',...b.vehicle,owners:[b.owner],cylinders:[b.cylinder]},photos:[]};
+    business={id:linked?legacy:key,organizationId:org,createdById:shared?'original-inspector':'inspector',status:'draft',certificateNumber:'777',vehicleId:'stable-vehicle',lat:51.1,lng:71.4,address:'Астана, улица Тест 1',vehicle:{id:'stable-vehicle',...b.vehicle,owners:[b.owner],cylinders:[b.cylinder]},photos:[]};
     if(saves===1)return route.abort('connectionreset');value=business;
    }
    if(path===`/inspections/${legacy}`||path===`/inspections/${key}`)value=business||{id:legacy,vehicleId:'stable-vehicle',certificateNumber:'777',status:'draft',lat:51.1,lng:71.4,address:'Астана, улица Тест 1'};
@@ -44,6 +46,10 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
   const page=await context.newPage();await page.goto(origin+'/not-found.html');await require('./seed_active_recovery.cjs')(page);
   const original=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1000;c.height=700;const x=c.getContext('2d');x.fillStyle='#fafada';x.fillRect(0,0,1000,700);for(let y=20;y<680;y+=30){x.fillStyle='#222';x.fillRect(20,y,960,5);}return c.toDataURL('image/jpeg').split(',')[1]}),'base64');
   const fields={localDraftId:key,screen:23,organizationId:org,ownerName:'SAVED OWNER',ownerAddress:'SAVED ADDRESS',inspectionCertificateNumber:'777',inspectionIssuedAt:'2026-12-04T00:00:00.000',vehiclePlate:'777AAA01',vehicleVin:'VIN-CORRECTED',vehicleMakeModel:'Toyota Camry',cylinderNumber:'33324',cylinderShape:'Тороидальный',cylinderVolume:'54',cylinderMaker:'FACTORY',cylinderFuel:'СНГ',cylinderProductionDate:'2021-01-01',reducerName:'REDUCER',controlUnitName:'ECU',cylinderPhotoName:'tag.jpg',vehiclePhotoName:'car.jpg',techPassportPhotoName:'passport.jpg',packageDocumentNames:Object.fromEntries(types.slice(3).map(t=>[t,t+'.jpg'])),inspectionPosition:{latitude:51.1,longitude:71.4,timestamp:Date.now(),accuracy:5,altitude:0,altitude_accuracy:0,heading:0,heading_accuracy:0,speed:0,speed_accuracy:0},inspectionAddress:'Астана, улица Тест 1',...(linked?{draftInspectionId:legacy,draftVehicleId:'stable-vehicle'}:{})};
+  if(shared){
+   for(const type of types)blobs.set(type,original);
+   rows.set(key,{id:key,userId:'original-inspector',organizationId:org,version:1,fields,files:Object.fromEntries(types.map(type=>[type,{name:type+'.jpg',checksum:createHash('sha256').update(original).digest('hex')}])),updatedAt:new Date().toISOString()});
+  }
   await page.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector',JSON.stringify(arg.fields),arg.types.map(type=>({type,bytes:new Uint8Array(arg.bytes),version:1}))),{fields,types,bytes:[...original]});
   await page.goto(origin+'/');await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
   async function finish(){await page.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).click();await page.getByText('Отправить в отдел качества',{exact:true}).click();}
@@ -54,6 +60,7 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
   assert.equal(saves,2);assert.equal(submitted,1);assert.equal(legacyWrites,0);assert.equal(business.id,linked?legacy:key);assert.equal(gps,0);
   for(const type of types)assert.deepEqual(blobs.get(type),original);
   console.log(`PASS ${linked?'existing':'new'} draft: lost save response, retry, exact files, same identity, one quality submission, no vehicle creation calls`);
+  if(shared){assert.equal(business.createdById,'original-inspector');console.log('PASS a colleague resumes the original author draft, preserves all eight original files and submits the same business record after a lost response');await context.close();continue;}
   async function choose(label){await page.getByRole('button',{name:/^Режим работы/}).click();await page.getByRole('menuitem',{name:label,exact:true}).click();}
   async function statusIs(wanted){for(let n=0;n<150&&business.status!==wanted;n++)await page.waitForTimeout(100);assert.equal(business.status,wanted);}
   await choose('ОТДЕЛ КАЧЕСТВА');await page.getByText('ДОСТУПНЫ ДЛЯ ПРОВЕРКИ',{exact:true}).waitFor();

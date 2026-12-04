@@ -16,7 +16,8 @@ scp ops/backup-reestr.sh "$server:$remote/backup.sh"
 ssh "$server" "bash -s -- '$remote' '$commit'" <<'REMOTE'
 set -euo pipefail
 staged="$1"; commit="$2"; app=/opt/reestr/app
-BACKUP_SCOPE=full bash "$staged/backup.sh"
+# The additive lease table changes PostgreSQL only; retain both full storage snapshots.
+BACKUP_SCOPE=database bash "$staged/backup.sh"
 backup="/opt/reestr/backups/backend-patch-$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m700 "$backup"
 tar -czf "$backup/backend.tar.gz" -C "$app" backend/dist backend/src backend/prisma VERSION

@@ -2,14 +2,22 @@ import {describe,it,expect,jest} from '@jest/globals';
 import {InspectionDraftsService} from './inspection-drafts.service';
 import {InspectionDraftsController} from './inspection-drafts.controller';
 const id='11111111-1111-4111-8111-111111111111',org='22222222-2222-4222-8222-222222222222';
-const actor={sub:'inspector-a',phone:'+77000000000',roles:['inspection_org']};
+const actor={sub:'inspector-a',phone:'+77000000000',roles:['inspection_org'],sid:'session-a'};
 function fixture(){
- let row:any=null,role='inspector',member=true;
+ let lease:any=null;let row:any=null,role='inspector',member=true;
  const db:any={user:{findUnique:jest.fn(async()=>({isBlocked:false,roles:[{role:'inspection_org'}],memberships:[{role}]}))},organizationMember:{findFirst:jest.fn(async()=>member?{}:null)},inspectionDraft:{
-  findFirst:jest.fn(async({where}:any)=>row?.id===where.id&&row.userId===where.userId?structuredClone(row):null),
+  findFirst:jest.fn(async({where}:any)=>row?.id===where.id&&member?{...structuredClone(row),user:{fullName:"Original inspector"},editLease:lease}:null),
   create:jest.fn(async({data}:any)=>{if(row)throw Object.assign(new Error('exists'),{code:'P2002'});row={...data,version:1,files:{},updatedAt:new Date()};return structuredClone(row)}),
   updateMany:jest.fn(async({where,data}:any)=>{if(!row||row.id!==where.id||row.userId!==where.userId||row.version!==where.version)return{count:0};row={...row,...data,version:row.version+1};return{count:1}}),
   findMany:jest.fn(async()=>row?[row]:[]),deleteMany:jest.fn(async({where}:any)=>{if(row?.id===where.id&&row.userId===where.userId)row=null;return{count:1}})},inspection:{create:jest.fn(),update:jest.fn()}};
+ db.$queryRaw=jest.fn(async()=>[]);
+ db.$transaction=jest.fn(async(fn:any)=>fn(db));
+ db.session={findUnique:jest.fn(async({where}:any)=>({id:where.id,userId:where.id==='session-a'?actor.sub:'inspector-b',expiresAt:new Date(Date.now()+3600000),user:{isBlocked:false,mustChangePassword:false}}))};
+ db.auditLog={create:jest.fn(async()=>({}))};
+ db.inspectionDraftLease={findUnique:jest.fn(async()=>lease),upsert:jest.fn(async({create,update}:any)=>{lease={...(lease?update:create),editor:{fullName:"Inspector"},session:{expiresAt:new Date(Date.now()+3600000),user:{}}};return lease;}),update:jest.fn(async({data}:any)=>Object.assign(lease,data)),deleteMany:jest.fn(async({where}:any)=>{if(lease&&lease.userId===where.userId&&lease.sessionId===where.sessionId&&lease.tokenHash===where.tokenHash)lease=null;return {count:1};})};
+ db.inspectionDraft.update=jest.fn(async({data}:any)=>{row={...row,...data,version:row.version+1};return structuredClone(row)});
+ db.inspectionDraft.delete=jest.fn(async()=>{row=null;return {}});
+ db.inspection.findUnique=jest.fn(async()=>null);
  db.inspection.findMany=jest.fn(async()=>[]);
  const blobs=new Map<string,Buffer>();const storage:any={putObject:jest.fn(async(v:any)=>{blobs.set(v.key,Buffer.from(v.body));return{id:'file'}}),readObject:jest.fn(async(key:string)=>blobs.get(key))};
  const moderation:any={check:jest.fn(async()=>({moderationStatus:'manual_review'}))};
@@ -26,7 +34,7 @@ describe('Private server inspection drafts',()=>{
   await f.service.save(actor,id,{organizationId:org,version:0,fields:{...f.fields,draftInspectionId:linked}});
   f.db.inspection.findMany.mockResolvedValue([{id:linked,organizationId:org}]);
   expect((await f.service.list(actor)).items).toEqual([]);
-  expect(f.db.inspection.findMany).toHaveBeenCalledWith({where:{id:{in:[linked]},createdById:actor.sub,status:{in:['submitted','quality_approved','approved']}},select:{id:true,organizationId:true}});
+  expect(f.db.inspection.findMany).toHaveBeenCalledWith({where:{id:{in:[linked]},status:{in:['submitted','quality_approved','approved']}},select:{id:true,organizationId:true}});
   expect(f.db.inspectionDraft.deleteMany).not.toHaveBeenCalled();
   expect((await f.service.detail(actor,id)).fields).toHaveProperty('draftInspectionId',linked);
  });
@@ -38,7 +46,35 @@ describe('Private server inspection drafts',()=>{
   expect((await f.service.list(actor)).items).toHaveLength(1);
  });
  it('saves incomplete fields without creating/sending an inspection',async()=>{const f=fixture();expect(await f.create()).toMatchObject({userId:actor.sub,version:1,fields:{screen:18}});expect(f.db.inspection.create).not.toHaveBeenCalled();expect(f.db.inspection.update).not.toHaveBeenCalled();});
- it('enforces owner isolation for reads, files and deletion',async()=>{const f=fixture();await f.create();const other={...actor,sub:'inspector-b'};await expect(f.service.detail(other,id)).rejects.toThrow('не найден');await expect(f.service.file(other,id,'primary_tech')).rejects.toThrow('не найден');await expect(f.service.remove(other,id)).rejects.toThrow('не найден');expect(await f.service.detail(actor,id)).toHaveProperty('version',1);});
+ it('shares reads/files inside the organization, but only one inspector edits at a time',async()=>{
+ const f=fixture();await f.create();const other={...actor,sub:'inspector-b',sid:'session-b'};
+ expect((await f.service.detail(other,id)).userId).toBe(actor.sub);
+ await expect(f.service.claim(other,id)).rejects.toThrow('сейчас редактирует');
+ await f.service.release(actor,id);await f.service.claim(other,id);
+ const saved=await f.service.save(other,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'Updated by colleague'}});
+ expect(saved).toMatchObject({id,userId:actor.sub,version:2,fields:{ownerName:'Updated by colleague'}});
+ await expect(f.service.save(actor,id,{organizationId:org,version:2,fields:f.fields})).rejects.toThrow('сейчас редактирует');
+ const file={buffer:Buffer.from('colleague-original'),originalname:'tag.jpg',mimetype:'image/jpeg'};
+ await f.service.upload(other,id,'primary_cylinder',2,file);
+ expect((await f.service.file(actor,id,'primary_cylinder')).buffer).toEqual(file.buffer);
+ expect([...f.blobs.keys()][0]).toContain('/'+actor.sub+'/'+id+'/');
+ await expect(f.service.remove(other,id)).rejects.toThrow('только его автор');
+ });
+ it('denies other organizations reads, files, claims and writes',async()=>{
+ const f=fixture();await f.create();f.setMember(false);const other={...actor,sub:'outsider'};
+ for(const action of [()=>f.service.detail(other,id),()=>f.service.file(other,id,'primary_tech'),()=>f.service.claim(other,id),()=>f.service.remove(other,id)]) await expect(action()).rejects.toThrow('не найден');
+ await expect(f.service.save(other,id,{organizationId:org,version:1,fields:f.fields})).rejects.toThrow('Нет доступа');
+ });
+ it('allows handover after lease expiry or a revoked login session without changing form version',async()=>{
+  for(const revoked of [false,true]){
+   const f=fixture();await f.create();const lease=await f.db.inspectionDraftLease.findUnique({where:{draftId:id}});
+   if(revoked)lease.session.revokedAt=new Date();else lease.expiresAt=new Date(Date.now()-1000);
+   const peer={...actor,sub:'inspector-b',sid:'session-b'};
+   expect(await f.service.claim(peer,id)).toMatchObject({id,userId:actor.sub,version:1});
+  }
+ });
+ it('a released heartbeat cannot silently reclaim a colleague draft',async()=>{const f=fixture();await f.create();await f.service.release(actor,id);await expect(f.service.claim(actor,id,undefined,true)).rejects.toThrow('Откройте общий черновик');});
+ it('scopes separate tabs by their editor token, not only their account',async()=>{const f=fixture();await f.create();await f.service.release(actor,id);const one='11111111-1111-4111-8111-111111111111',two='22222222-2222-4222-8222-222222222222';await f.service.claim(actor,id,one);await expect(f.service.claim(actor,id,two)).rejects.toThrow('сейчас редактирует');await f.service.release(actor,id,two);await expect(f.service.claim(actor,id,two)).rejects.toThrow('сейчас редактирует');});
  it.each(['quality_control','admin'])('refuses %s accounts even inside the same organization',async role=>{const f=fixture();f.setRole(role);await expect(f.create()).rejects.toThrow('только инспектору');expect(f.db.inspectionDraft.create).not.toHaveBeenCalled();});
  it('refuses inactive or unrelated organization membership',async()=>{const f=fixture();f.setMember(false);await expect(f.create()).rejects.toThrow('Нет доступа');});
  it('rejects stale writes from another device without overwriting the newer form',async()=>{const f=fixture();await f.create();await f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'new'}});await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'stale'}})).rejects.toThrow('другом устройстве');expect((await f.service.detail(actor,id)).fields).toMatchObject({ownerName:'new'});});
@@ -50,6 +86,6 @@ describe('Private server inspection drafts',()=>{
   f.blobs.set((row.files as any).primary_tech.objectKey,Buffer.from('tampered'));await expect(f.service.file(actor,id,'primary_tech')).rejects.toThrow('повреждён');
  });
  it('does not store a rejected photo or update its draft',async()=>{const f=fixture();await f.create();f.moderation.check.mockRejectedValue(new Error('screen detected'));await expect(f.service.upload(actor,id,'primary_cylinder',1,{buffer:Buffer.from('screen'),originalname:'x.jpg',mimetype:'image/jpeg'})).rejects.toThrow('screen detected');expect(f.storage.putObject).not.toHaveBeenCalled();expect(f.db.inspectionDraft.updateMany).not.toHaveBeenCalled();});
- it('lists drafts only in the authenticated owner namespace and removes only that owner record',async()=>{const f=fixture();await f.create();await f.service.list(actor);expect(f.db.inspectionDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({userId:actor.sub})}));await f.service.remove(actor,id);await expect(f.service.detail(actor,id)).rejects.toThrow('не найден');});
- it('attaches staged originals through normal inspection authorization and screening',async()=>{const draft:any={file:jest.fn(async()=>({file:{name:'tag.jpg',mime:'image/jpeg'},buffer:Buffer.from('original')}))};const inspections:any={uploadPhoto:jest.fn(async()=>({ok:true}))};const controller=new InspectionDraftsController(draft,inspections);await controller.attach(actor,id,'inspection-id',{type:'primary_cylinder',lat:43,lng:76});expect(inspections.uploadPhoto).toHaveBeenCalledWith('inspection-id','cylinder_label',expect.objectContaining({buffer:Buffer.from('original')}),actor,{lat:43,lng:76});});
+ it('lists drafts only in the authenticated owner namespace and removes only that owner record',async()=>{const f=fixture();await f.create();await f.service.list(actor);expect(f.db.inspectionDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{organization:expect.objectContaining({members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}})}}));await f.service.remove(actor,id);await expect(f.service.detail(actor,id)).rejects.toThrow('не найден');});
+ it('attaches staged originals through normal inspection authorization and screening',async()=>{const draft:any={assertEditable:jest.fn(async()=>{}),file:jest.fn(async()=>({file:{name:'tag.jpg',mime:'image/jpeg'},buffer:Buffer.from('original')}))};const inspections:any={uploadPhoto:jest.fn(async()=>({ok:true}))};const controller=new InspectionDraftsController(draft,inspections);await controller.attach(actor,id,'inspection-id',{type:'primary_cylinder',lat:43,lng:76});expect(inspections.uploadPhoto).toHaveBeenCalledWith('inspection-id','cylinder_label',expect.objectContaining({buffer:Buffer.from('original')}),actor,{lat:43,lng:76,draftId:id,draftToken:undefined});});
 });

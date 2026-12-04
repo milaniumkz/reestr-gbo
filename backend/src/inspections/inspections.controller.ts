@@ -99,8 +99,10 @@ export class InspectionsController {
     @Param("id") id: string,
     @Body("status") status: string,
     @Body("confirmed") confirmed?: boolean,
+    @Body("draftId") draftId?:string,
+    @Body("draftToken") draftToken?:string,
   ) {
-    return this.inspections.setStatus(user, id, status, confirmed);
+    return this.inspections.setStatus(user, id, status, confirmed,draftId,draftToken);
   }
 
   @Post(":id/quality-review/claim")
@@ -196,13 +198,15 @@ export class InspectionsController {
     @Body("lat") lat: string | undefined,
     @Body("lng") lng: string | undefined,
     @UploadedFile() file: UploadedInspectionFile,
+    @Body("draftId") draftId?:string,
+    @Body("draftToken") draftToken?:string,
   ) {
     return this.inspections.uploadPhoto(
       id,
       type ?? "photo",
       file,
       user,
-      { lat, lng },
+      { lat, lng,draftId,draftToken },
     );
   }
 }

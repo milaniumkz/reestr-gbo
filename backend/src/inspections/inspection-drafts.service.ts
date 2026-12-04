@@ -1,3 +1,4 @@
+import {activeDraftLease,draftBusy,editorName,leaseInclude,requireDraftLease,DRAFT_LEASE_MS,draftTokenHash} from './draft-lease';
 import {BadRequestException,ConflictException,ForbiddenException,Injectable,NotFoundException} from '@nestjs/common';
 import {createHash,randomUUID} from 'node:crypto';
 import {PrismaService} from '../prisma/prisma.service';
@@ -12,20 +13,20 @@ const types=new Set(('primary_cylinder primary_vehicle primary_tech cylinder_lab
 export const draftPhotoType=(type:string)=>({primary_cylinder:'cylinder_label',primary_vehicle:'vehicle_photo',primary_tech:'tech_passport'}[type]??type);
 type DraftFile={objectKey:string;name:string;checksum:string;mime:string};
 const changed=()=>new ConflictException('Черновик изменён на другом устройстве. Откройте его заново из списка черновиков.');
+const includeDraft={user:{select:{fullName:true,phone:true}},editLease:{include:leaseInclude}} as const;
 @Injectable()
 export class InspectionDraftsService {
  constructor(private readonly db:PrismaService,private readonly storage:StorageService,private readonly moderation:PhotoModerationService){}
  private async inspector(actor:RequestUser){
   const user=await this.db.user.findUnique({where:{id:actor.sub},include:{roles:true,memberships:{select:{role:true}}}});
-  // Capability and video exemptions are separate: JwtAuthGuard requires a
-  // verified video session on every private-draft route, including mixed roles.
   if(!user||user.isBlocked||!hasInspectorMembership(user))throw new ForbiddenException('Черновики доступны только инспектору');
  }
- private async organization(actor:RequestUser,id:string){
+ private async organization(actor:RequestUser,id:string,db:any=this.db){
   if(typeof id!=='string'||!uuid.test(id))throw new BadRequestException('Недопустимый инспекционный орган');
-  const m=await this.db.organizationMember.findFirst({where:{userId:actor.sub,organizationId:id,role:{in:['inspector','inspection_org']},organization:{status:'active',type:'inspection_org'}}});
+  const m=await db.organizationMember.findFirst({where:{userId:actor.sub,organizationId:id,role:{in:['inspector','inspection_org']},organization:{status:'active',type:'inspection_org'}}});
   if(!m)throw new ForbiddenException('Нет доступа к инспекционному органу');
  }
+ private scope(actor:RequestUser){return {type:'inspection_org',status:'active',members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}};}
  private fields(value:unknown,organizationId:string,id:string){
   if(!value||typeof value!=='object'||Array.isArray(value)||Buffer.byteLength(JSON.stringify(value))>150000)throw new BadRequestException('Недопустимые данные черновика');
   const f=value as Record<string,any>;
@@ -34,58 +35,115 @@ export class InspectionDraftsService {
   if(Object.keys(f).some(k=>!allowed.has(k)))throw new BadRequestException('Неизвестное поле черновика');
   return {...f,organizationId,localDraftId:id};
  }
- private async owned(actor:RequestUser,id:string){
+ private dto(row:any,actor:RequestUser){
+  const {user,editLease,...data}=row,active=activeDraftLease(editLease);
+  return {...data,authorName:[user?.fullName,user?.phone].filter(Boolean).join(' · '),locked:active&&(editLease.userId!==actor.sub||editLease.sessionId!==actor.sid),editorName:active?editorName(editLease):null,leaseExpiresAt:active?editLease.expiresAt:null};
+ }
+ private async shared(actor:RequestUser,id:string,db:any=this.db){
   if(!uuid.test(id))throw new BadRequestException('Недопустимый номер черновика');
-  await this.inspector(actor);
-  const row=await this.db.inspectionDraft.findFirst({where:{id,userId:actor.sub}});
-  if(!row)throw new NotFoundException('Черновик не найден');
-  await this.organization(actor,row.organizationId);return row;
+  const row=await db.inspectionDraft.findFirst({where:{id,organization:this.scope(actor)},include:includeDraft});
+  if(!row)throw new NotFoundException('Черновик не найден');return row;
+ }
+ private async open(row:any,db:any=this.db){
+  const linked=(row.fields as any)?.draftInspectionId,id=typeof linked==='string'&&uuid.test(linked)?linked:row.id;
+  const inspection=await db.inspection.findUnique({where:{id},select:{organizationId:true,status:true}});
+  if(inspection&&inspection.organizationId!==row.organizationId)throw new ForbiddenException('Нет доступа к инспекции');
+  if(inspection&&!['draft','rejected'].includes(inspection.status))throw new ConflictException({code:'DRAFT_DELIVERED',message:'Инспекция уже отправлена в отдел качества. Обновите список инспекций.'});
+ }
+ private async renew(tx:any,actor:RequestUser,row:any,explicit=false,token?:string,heartbeat=false){
+  if(!actor.sid)throw new ForbiddenException('Войдите заново');
+  const old=await tx.inspectionDraftLease.findUnique({where:{draftId:row.id},include:leaseInclude});
+  const same=old?.userId===actor.sub&&old?.sessionId===actor.sid&&old?.tokenHash===draftTokenHash(actor,token);
+  if(heartbeat&&!same)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
+  if(activeDraftLease(old)&&!same)throw draftBusy(old);
+  if(!explicit&&!same&&row.userId!==actor.sub)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
+  const session=await tx.session.findUnique({where:{id:actor.sid},include:{user:true}});
+  if(!session||session.userId!==actor.sub||session.revokedAt||session.expiresAt<=new Date()||session.user.isBlocked||session.user.mustChangePassword||(actor.pv!=null&&session.user.passwordVersion!==actor.pv))throw new ForbiddenException('Войдите заново');
+  const data={userId:actor.sub,sessionId:actor.sid,tokenHash:draftTokenHash(actor,token),expiresAt:new Date(Date.now()+DRAFT_LEASE_MS)};
+  await tx.inspectionDraftLease.upsert({where:{draftId:row.id},update:data,create:{draftId:row.id,...data}});
+  if(explicit&&!same)await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.claim',entity:'inspection_draft',entityId:row.id,metadata:{organizationId:row.organizationId,creatorId:row.userId,previousEditorId:old?.userId??null,version:row.version}}});
  }
  async list(actor:RequestUser){
   await this.inspector(actor);
-  const items=await this.db.inspectionDraft.findMany({where:{userId:actor.sub,organization:{status:'active',members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}}},select:{id:true,organizationId:true,fields:true,files:true,version:true,updatedAt:true},orderBy:{updatedAt:'desc'},take:100});
-  const ids=[...new Set(items.map(row=>(row.fields as any)?.draftInspectionId).filter((id):id is string=>typeof id==='string'&&uuid.test(id)))];
-  if(!ids.length)return {items};
-  // A lost client cleanup response must not leave an already-delivered
-  // inspection displayed as an unsent draft on another device.
-  const delivered=await this.db.inspection.findMany({where:{id:{in:ids},createdById:actor.sub,status:{in:['submitted','quality_approved','approved']}},select:{id:true,organizationId:true}});
+  const items=await this.db.inspectionDraft.findMany({where:{organization:this.scope(actor)},include:includeDraft,orderBy:{updatedAt:'desc'},take:100});
+  const ids=[...new Set(items.map(row=>(row.fields as any)?.draftInspectionId||row.id).filter((id):id is string=>typeof id==='string'&&uuid.test(id)))];
+  const delivered=ids.length?await this.db.inspection.findMany({where:{id:{in:ids},status:{in:['submitted','quality_approved','approved']}},select:{id:true,organizationId:true}}):[];
   const sent=new Map(delivered.map(row=>[row.id,row.organizationId]));
-  return {items:items.filter(row=>sent.get((row.fields as any)?.draftInspectionId)!==row.organizationId)};
+  return {items:items.filter(row=>sent.get((row.fields as any)?.draftInspectionId||row.id)!==row.organizationId).map(row=>this.dto(row,actor))};
  }
- async detail(actor:RequestUser,id:string){return this.owned(actor,id);}
- async save(actor:RequestUser,id:string,input:{organizationId:string;version:number;fields:unknown}){
+ async detail(actor:RequestUser,id:string){await this.inspector(actor);return this.dto(await this.shared(actor,id),actor);}
+ async claim(actor:RequestUser,id:string,token?:string,heartbeat=false){
+  await this.inspector(actor);return this.db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+   const row=await this.shared(actor,id,tx);await this.open(row,tx);await this.renew(tx,actor,row,true,token,heartbeat);
+   return this.dto(await this.shared(actor,id,tx),actor);
+  });
+ }
+ async release(actor:RequestUser,id:string,token?:string){
+  await this.inspector(actor);await this.shared(actor,id);
+  await this.db.inspectionDraftLease.deleteMany({where:{draftId:id,userId:actor.sub,sessionId:actor.sid??'',tokenHash:draftTokenHash(actor,token)}});return {ok:true};
+ }
+ async assertEditable(actor:RequestUser,id:string,token?:string){
+  await this.inspector(actor);await this.db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+   const row=await this.shared(actor,id,tx);await this.open(row,tx);await requireDraftLease(tx,actor,id,token);
+  });
+ }
+ async save(actor:RequestUser,id:string,input:{organizationId:string;version:number;fields:unknown},token?:string){
   if(!uuid.test(id)||!Number.isInteger(input.version)||input.version<0)throw new BadRequestException('Недопустимый черновик');
   await this.inspector(actor);await this.organization(actor,input.organizationId);
   const fields=this.fields(input.fields,input.organizationId,id);
-  if(input.version===0){
-   try{return await this.db.inspectionDraft.create({data:{id,userId:actor.sub,organizationId:input.organizationId,fields}});}
-   catch(e:any){if(e.code==='P2002')throw changed();throw e;}
-  }
-  const row=await this.owned(actor,id);
-  if(row.organizationId!==input.organizationId)throw new ForbiddenException('Инспекционный орган черновика менять нельзя');
-  const result=await this.db.inspectionDraft.updateMany({where:{id,userId:actor.sub,version:input.version},data:{fields,version:{increment:1}}});
-  if(!result.count)throw changed();return this.owned(actor,id);
+  try{return await this.db.$transaction(async tx=>{
+   if(input.version===0){
+    const row=await tx.inspectionDraft.create({data:{id,userId:actor.sub,organizationId:input.organizationId,fields}});
+    await this.open(row,tx);await this.renew(tx,actor,row,false,token);
+   }else{
+    await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+    const row=await this.shared(actor,id,tx);
+    if(row.organizationId!==input.organizationId)throw new ForbiddenException('Инспекционный орган черновика менять нельзя');
+    if(row.version!==input.version)throw changed();
+    await this.open({...row,fields},tx);await this.renew(tx,actor,row,false,token);
+    await tx.inspectionDraft.update({where:{id},data:{fields,version:{increment:1}}});
+   }
+   return this.dto(await this.shared(actor,id,tx),actor);
+  });}catch(e:any){if(e.code==='P2002')throw changed();throw e;}
  }
- async upload(actor:RequestUser,id:string,type:string,version:number,file:UploadedInspectionFile){
-  const row=await this.owned(actor,id);
+ async upload(actor:RequestUser,id:string,type:string,version:number,file:UploadedInspectionFile,token?:string){
+  await this.inspector(actor);
   if(!types.has(type)||!file?.buffer?.length||file.buffer.length>12*1024*1024||!Number.isInteger(version))throw new BadRequestException('Недопустимый файл черновика');
-  if(row.version!==version)throw changed();
+  const row=await this.shared(actor,id);await this.assertEditable(actor,id,token);if(row.version!==version)throw changed();
   const files=row.files as Record<string,DraftFile>,checksum=createHash('sha256').update(file.buffer).digest('hex');
-  if(files[type]?.checksum===checksum)return row;
+  if(files[type]?.checksum===checksum)return this.dto(row,actor);
   await this.moderation.check(file.buffer,file.originalname,draftPhotoType(type));
-  const objectKey=`inspection-drafts/${actor.sub}/${id}/${randomUUID()}`;
+  const objectKey=`inspection-drafts/${row.userId}/${id}/${randomUUID()}`;
   await this.storage.putObject({key:objectKey,body:file.buffer,createdById:actor.sub});
-  const next={...files,[type]:{objectKey,name:file.originalname.slice(0,200),checksum,mime:file.buffer.subarray(0,5).toString()==='%PDF-'?'application/pdf':'application/octet-stream'}};
-  const result=await this.db.inspectionDraft.updateMany({where:{id,userId:actor.sub,version},data:{files:next,version:{increment:1}}});
-  if(!result.count)throw changed();return this.owned(actor,id);
+  return this.db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+   const current=await this.shared(actor,id,tx);await this.open(current,tx);await requireDraftLease(tx,actor,id,token);
+   if(current.version!==version)throw changed();
+   const next={...current.files as Record<string,DraftFile>,[type]:{objectKey,name:file.originalname.slice(0,200),checksum,mime:file.buffer.subarray(0,5).toString()==='%PDF-'?'application/pdf':'application/octet-stream'}};
+   await tx.inspectionDraft.update({where:{id},data:{files:next,version:{increment:1}}});return this.dto(await this.shared(actor,id,tx),actor);
+  });
  }
  async file(actor:RequestUser,id:string,type:string){
-  const row=await this.owned(actor,id);if(!types.has(type))throw new BadRequestException('Недопустимый тип файла');
+  await this.inspector(actor);const row=await this.shared(actor,id);if(!types.has(type))throw new BadRequestException('Недопустимый тип файла');
   const file=(row.files as Record<string,DraftFile>)[type];
-  if(!file||!file.objectKey.startsWith(`inspection-drafts/${actor.sub}/${id}/`))throw new NotFoundException('Файл черновика не найден');
+  if(!file||!file.objectKey.startsWith(`inspection-drafts/${row.userId}/${id}/`))throw new NotFoundException('Файл черновика не найден');
   const buffer=await this.storage.readObject(file.objectKey);
-  if(createHash('sha256').update(buffer).digest('hex')!==file.checksum)throw new BadRequestException('Файл черновика повреждён');
-  return {file,buffer};
+  if(createHash('sha256').update(buffer).digest('hex')!==file.checksum)throw new BadRequestException('Файл черновика повреждён');return {file,buffer};
  }
- async remove(actor:RequestUser,id:string){await this.owned(actor,id);await this.db.inspectionDraft.deleteMany({where:{id,userId:actor.sub}});return {ok:true};}
+ async remove(actor:RequestUser,id:string,token?:string){
+  await this.inspector(actor);await this.db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+   const row=await this.shared(actor,id,tx);
+   if(row.userId!==actor.sub){
+    const linked=(row.fields as any)?.draftInspectionId||id;
+    const sent=await tx.inspection.findUnique({where:{id:linked},select:{organizationId:true,status:true,submittedById:true}});
+    if(!sent||sent.organizationId!==row.organizationId||sent.submittedById!==actor.sub||!['submitted','quality_approved','approved'].includes(sent.status))throw new ForbiddenException('Удалить незавершённый черновик может только его автор');
+   }
+   const lease=await tx.inspectionDraftLease.findUnique({where:{draftId:id},include:leaseInclude});
+   if(lease&&activeDraftLease(lease)&&(lease.userId!==actor.sub||lease.sessionId!==actor.sid||lease.tokenHash!==draftTokenHash(actor,token)))throw draftBusy(lease);
+   await tx.inspectionDraft.delete({where:{id}});
+  });return {ok:true};
+ }
 }
