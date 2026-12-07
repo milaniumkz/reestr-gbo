@@ -2926,8 +2926,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       title: title,
       requireLabelContext: labelContext,
       validate: (file) {
-        if (currentUser?.id != owner || _localDraftId != draft)
+        if (currentUser?.id != owner || _localDraftId != draft) {
           throw StateError('Заполнение инспекции прервано');
+        }
         return _validateSelectedFile(photoType, title, file);
       },
       capture: () async {
