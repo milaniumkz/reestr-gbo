@@ -1,3 +1,4 @@
+import '../platform/draft_exit.dart';
 import 'client_telemetry.dart';
 import '../platform/session_refresh_lock.dart';
 import 'dart:convert';
@@ -25,6 +26,7 @@ class ApiClient {
     _accessToken = token;
     if (token == null) {
       inspectionWorkspace = null;
+      forgetDraftExit();
       draftEditorTokens.clear();
     }
     if (token != null) _sessionInvalidated = false;
@@ -200,6 +202,18 @@ class ApiClient {
     }
     return response.bodyBytes;
   }
+
+  Map<String, dynamic> rememberDraftLease(Map<String, dynamic> record) {
+    final id = record['id'], expiry = record['leaseExpiresAt'];
+    if (id is String && expiry is String && _accessToken != null) {
+      final path = '/inspection-drafts/$id/release';
+      rememberDraftExit(_uri(path).toString(), _headersFor(path), expiry);
+    }
+    return record;
+  }
+
+  void forgetDraftLease(String id) =>
+      forgetDraftExit(_uri('/inspection-drafts/$id/release').toString());
 
   Uri _uri(String path) {
     final uri = Uri.parse('$baseUrl$path');
@@ -390,6 +404,7 @@ class ApiClient {
     await prefs.remove('lastOrganizationBin');
     await prefs.remove('sessionExpiresAt');
     _accessToken = null;
+    forgetDraftExit();
   }
 }
 
