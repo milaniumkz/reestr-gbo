@@ -1138,8 +1138,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (id == null ||
           org == null ||
           _finishedDraftIds.contains(id) ||
-          _releasedDraftIds.contains(id))
+          _releasedDraftIds.contains(id)) {
         return;
+      }
       _ensureDraftToken(owner, id);
       _snapshotGenerations[snapshot] ??= _draftGenerations[id] ?? 0;
       final checksums = <String, String>{
