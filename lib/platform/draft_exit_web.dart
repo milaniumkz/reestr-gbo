@@ -6,6 +6,10 @@ import 'dart:js_interop_unsafe';
 
 final _requests = <String, Map<String, Object>>{};
 bool _listening = false;
+void Function(bool)? _lifecycle;
+void configureDraftPageLifecycle(void Function(bool)? handler) {
+  _lifecycle = handler;
+}
 
 void rememberDraftExit(String url, Map<String, String> headers, String expiry) {
   _requests[url] = {
@@ -17,11 +21,7 @@ void rememberDraftExit(String url, Map<String, String> headers, String expiry) {
   if (_listening) return;
   _listening = true;
   html.window.onPageHide.listen((event) {
-    // A cached page is still an editor and can return without a new claim.
-    if ((event as JSObject).getProperty<JSBoolean?>('persisted'.toJS)?.toDart ==
-        true) {
-      return;
-    }
+    _lifecycle?.call(true);
     for (final entry in _requests.entries) {
       try {
         (html.window as JSObject).callMethod<JSAny?>(
@@ -32,6 +32,12 @@ void rememberDraftExit(String url, Map<String, String> headers, String expiry) {
       } catch (_) {
         // Server-side expiry remains the fallback if the browser kills the tab.
       }
+    }
+  });
+  html.window.onPageShow.listen((event) {
+    if ((event as JSObject).getProperty<JSBoolean?>('persisted'.toJS)?.toDart ==
+        true) {
+      _lifecycle?.call(false);
     }
   });
 }

@@ -72,9 +72,13 @@ try{
  const peerOriginal=await peerPage.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111')).files.find(f=>f.type==='primary_tech').bytes));
  assert.deepEqual(Buffer.from(peerOriginal),original);
  await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
- await peerPage.waitForTimeout(100);assert.equal(leases.get(first)?.owner,'inspector-b');assert.equal(exitReleases,0);
- await peerPage.goto(origin+'/not-found.html');
  await until(()=>!leases.has(first));assert.equal(exitReleases,1);
+ await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await until(()=>leases.get(first)?.owner==='inspector-b');
+ await until(async()=>peerPage.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId==='11111111-1111-4111-8111-111111111111'));
+ await peerPage.waitForTimeout(500);
+ await peerPage.goto(origin+'/not-found.html');
+ await until(()=>!leases.has(first));assert.equal(exitReleases,2);
  console.log('PASS leaving the actual page releases its exact lease with keepalive; BFCache and later claims remain protected');
  assert.equal(rows.get(first).userId,'inspector-a');assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');assert.equal(submissions,0);
  console.log('PASS same-organization colleague claims the same UUID after release, restores exact original photo, and saves without duplicate records');
