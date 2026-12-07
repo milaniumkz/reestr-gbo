@@ -81,9 +81,16 @@ describe('Private server inspection drafts',()=>{
  it('rejects duplicate UUID creation instead of replacing another draft',async()=>{const f=fixture();await f.create();await expect(f.create()).rejects.toThrow('другом устройстве');});
  it('never accepts authentication data, an unknown step, or user-controlled file paths',async()=>{const f=fixture();for(const fields of [{...f.fields,password:'private'},{...f.fields,files:{path:'/etc/passwd'}},{...f.fields,screen:99}])await expect(f.service.save(actor,id,{organizationId:org,version:0,fields})).rejects.toThrow();expect(f.db.inspectionDraft.create).not.toHaveBeenCalled();});
  it('stores and returns the original photo, verifies its checksum and avoids duplicate storage',async()=>{const f=fixture();await f.create();const file={buffer:Buffer.from('original-photo-data'),originalname:'original.jpg',mimetype:'image/jpeg'};
-  const row=await f.service.upload(actor,id,'primary_tech',1,file);expect(row.version).toBe(2);expect((await f.service.file(actor,id,'primary_tech')).buffer.equals(file.buffer)).toBe(true);
+  const row=await f.service.upload(actor,id,'primary_tech',1,file);expect(row.version).toBe(2);expect((row.files as any).primary_tech.verification).toMatchObject({moderationStatus:'manual_review'});expect((await f.service.file(actor,id,'primary_tech')).buffer.equals(file.buffer)).toBe(true);
   await f.service.upload(actor,id,'primary_tech',2,file);expect(f.storage.putObject).toHaveBeenCalledTimes(1);expect(f.moderation.check).toHaveBeenCalledWith(file.buffer,'original.jpg','tech_passport');
   f.blobs.set((row.files as any).primary_tech.objectKey,Buffer.from('tampered'));await expect(f.service.file(actor,id,'primary_tech')).rejects.toThrow('повреждён');
+ });
+ it('rechecks an identical original against current screening and never reuses an old approval after rejection',async()=>{
+  const f=fixture();await f.create();const file={buffer:Buffer.from('original'),originalname:'x.jpg',mimetype:'image/jpeg'};
+  await f.service.upload(actor,id,'primary_cylinder',1,file);
+  f.moderation.check.mockRejectedValue(new Error('new policy refuses screen'));
+  await expect(f.service.upload(actor,id,'primary_cylinder',2,file)).rejects.toThrow('new policy refuses screen');
+  expect((await f.service.detail(actor,id)).version).toBe(2);expect(f.storage.putObject).toHaveBeenCalledTimes(1);
  });
  it('does not store a rejected photo or update its draft',async()=>{const f=fixture();await f.create();f.moderation.check.mockRejectedValue(new Error('screen detected'));await expect(f.service.upload(actor,id,'primary_cylinder',1,{buffer:Buffer.from('screen'),originalname:'x.jpg',mimetype:'image/jpeg'})).rejects.toThrow('screen detected');expect(f.storage.putObject).not.toHaveBeenCalled();expect(f.db.inspectionDraft.updateMany).not.toHaveBeenCalled();});
  it('lists drafts only in the authenticated owner namespace and removes only that owner record',async()=>{const f=fixture();await f.create();await f.service.list(actor);expect(f.db.inspectionDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{organization:expect.objectContaining({members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}})}}));await f.service.remove(actor,id);await expect(f.service.detail(actor,id)).rejects.toThrow('не найден');});

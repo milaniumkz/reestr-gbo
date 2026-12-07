@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart' hide Text;
 import '../platform/local_file.dart';
+import '../platform/photo_preview.dart';
 import 'uppercase_text.dart';
 import 'cylinder_label_photo_guide.dart';
 
@@ -18,12 +19,15 @@ Future<PickedLocalFile?> capturePhotoWithPreview(
   while (context.mounted) {
     final file = await capture();
     if (!context.mounted || file == null || file.bytes.isEmpty) return null;
+    final preview = await photoPreviewBytes(file.bytes);
+    if (!context.mounted) return null;
     final decision = await Navigator.of(context).push<_PhotoDecision>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => _CapturedPhotoPreview(
           title: title,
           file: file,
+          preview: preview,
           validate: validate,
           requireLabelContext: requireLabelContext,
         ),
@@ -39,6 +43,7 @@ class _CapturedPhotoPreview extends StatefulWidget {
   const _CapturedPhotoPreview({
     required this.title,
     required this.file,
+    required this.preview,
     this.validate,
     required this.requireLabelContext,
   });
@@ -46,6 +51,7 @@ class _CapturedPhotoPreview extends StatefulWidget {
   final bool requireLabelContext;
   final String title;
   final PickedLocalFile file;
+  final Uint8List preview;
   @override
   State<_CapturedPhotoPreview> createState() => _CapturedPhotoPreviewState();
 }
@@ -55,6 +61,7 @@ class _CapturedPhotoPreviewState extends State<_CapturedPhotoPreview> {
   bool _checking = false;
   String? _error;
   Future<void> _accept() async {
+    if (_checking) return;
     setState(() {
       _checking = true;
       _error = null;
@@ -77,9 +84,9 @@ class _CapturedPhotoPreviewState extends State<_CapturedPhotoPreview> {
   @override
   void initState() {
     super.initState();
-    final bytes = widget.file.bytes;
+    final bytes = widget.preview;
     _image = ResizeImage(
-      MemoryImage(bytes is Uint8List ? bytes : Uint8List.fromList(bytes)),
+      MemoryImage(bytes),
       width: 1800,
       height: 1800,
       policy: ResizeImagePolicy.fit,
@@ -95,111 +102,116 @@ class _CapturedPhotoPreviewState extends State<_CapturedPhotoPreview> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.black,
-    appBar: AppBar(
-      title: const Text('Предпросмотр фото'),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_checking,
+    child: Scaffold(
       backgroundColor: Colors.black,
-      foregroundColor: Colors.white,
-    ),
-    body: SafeArea(
-      top: false,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              widget.title,
-              style: const TextStyle(color: Colors.white),
+      appBar: AppBar(
+        title: const Text('Предпросмотр фото'),
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+      ),
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text(
+                widget.title,
+                style: const TextStyle(color: Colors.white),
+              ),
             ),
-          ),
-          Expanded(
-            child: InteractiveViewer(
-              minScale: 1,
-              maxScale: 5,
-              child: SizedBox.expand(
-                child: Image(
-                  image: _image,
-                  fit: BoxFit.contain,
-                  frameBuilder: (_, child, frame, loaded) {
-                    if ((loaded || frame != null) && !_readable) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted && !_readable) {
-                          setState(() => _readable = true);
-                        }
-                      });
-                    }
-                    return child;
-                  },
-                  errorBuilder: (_, _, _) {
-                    return const Center(
-                      child: Text(
-                        'Не удалось открыть фото. Переснимите его.',
-                        style: TextStyle(color: Colors.white),
-                      ),
-                    );
-                  },
+            Expanded(
+              child: InteractiveViewer(
+                minScale: 1,
+                maxScale: 5,
+                child: SizedBox.expand(
+                  child: Image(
+                    image: _image,
+                    fit: BoxFit.contain,
+                    frameBuilder: (_, child, frame, loaded) {
+                      if ((loaded || frame != null) && !_readable) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted && !_readable) {
+                            setState(() => _readable = true);
+                          }
+                        });
+                      }
+                      return child;
+                    },
+                    errorBuilder: (_, _, _) {
+                      return const Center(
+                        child: Text(
+                          'Не удалось открыть фото. Переснимите его.',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * .55,
-            ),
-            child: SingleChildScrollView(
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                color: Colors.white,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.requireLabelContext
-                          ? labelPhotoInstructions
-                          : 'Увеличьте фото и проверьте резкость. Если текст размыт — переснимите.',
-                      textAlign: TextAlign.center,
-                    ),
-                    if (_error != null)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * .55,
+              ),
+              child: SingleChildScrollView(
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  color: Colors.white,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       Text(
-                        _error!,
-                        style: const TextStyle(color: Colors.red),
+                        widget.requireLabelContext
+                            ? labelPhotoInstructions
+                            : 'Увеличьте фото и проверьте резкость. Если текст размыт — переснимите.',
                         textAlign: TextAlign.center,
                       ),
-                    if (_checking) const LinearProgressIndicator(),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _checking
-                                ? null
-                                : () => Navigator.of(
-                                    context,
-                                  ).pop(_PhotoDecision.retake),
-                            icon: const Icon(Icons.camera_alt_outlined),
-                            label: const Text('Переснять'),
-                          ),
+                      if (_error != null)
+                        Text(
+                          _error!,
+                          style: const TextStyle(color: Colors.red),
+                          textAlign: TextAlign.center,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: !_checking && _readable ? _accept : null,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF007A4D),
+                      if (_checking) const LinearProgressIndicator(),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _checking
+                                  ? null
+                                  : () => Navigator.of(
+                                      context,
+                                    ).pop(_PhotoDecision.retake),
+                              icon: const Icon(Icons.camera_alt_outlined),
+                              label: const Text('Переснять'),
                             ),
-                            child: const Text('Использовать фото'),
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: !_checking && _readable
+                                  ? _accept
+                                  : null,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF007A4D),
+                              ),
+                              child: const Text('Использовать фото'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
