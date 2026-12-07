@@ -41,7 +41,11 @@ try{
  await until(()=>rows.get(first)?.fields.screen===16&&rows.get(first)?.fields.correctionReturnStep===23);
  console.log('PASS error opens the affected field and saves its return checkpoint');
  const correctionDevice=await device('inspector-a'),fix=await correctionDevice.newPage();await fix.goto(origin+'/');await ready(fix);await fix.getByText('777AAA01',{exact:false}).first().click();await fix.getByRole('textbox',{name:'VIN',exact:true}).waitFor();console.log('PASS another device resumes the error field with its saved return destination');
- await fix.getByRole('textbox',{name:'VIN',exact:true}).fill('VIN12345678901234');await fix.getByRole('button',{name:'ПРОДОЛЖИТЬ',exact:true}).click();
+ await fix.getByRole('textbox',{name:'VIN',exact:true}).fill('VIN12345678901234');
+ // Flutter receives accessibility text edits asynchronously. Confirm that the
+ // edited field has reached the application/server before testing navigation.
+ await until(()=>rows.get(first)?.fields.screen===16&&rows.get(first)?.fields.vehicleVin==='VIN12345678901234');
+ await fix.getByRole('button',{name:'ПРОДОЛЖИТЬ',exact:true}).click();
  await fix.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).waitFor();
  await until(()=>rows.get(first)?.fields.screen===23&&rows.get(first)?.fields.vehicleVin==='VIN12345678901234');
  for(const[k,v]of Object.entries(fields))if(!['screen','vehicleVin'].includes(k))assert.deepEqual(rows.get(first).fields[k],v,k);
