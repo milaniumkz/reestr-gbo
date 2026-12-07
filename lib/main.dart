@@ -1847,7 +1847,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           return;
         }
         if (restoredRoleCode == 'inspection_org') {
-          myInspections = await repositories.inspections.list();
+          myInspections = await repositories.inspections.list(
+            organizationId: _currentInspectionOrganization?.id,
+          );
+          _ensureQualityQueueRefresh();
         }
         if (restoredRoleCode == 'nca' || restoredRoleCode == 'government') {
           controlCertificates = await repositories.certificates.list();
@@ -1916,22 +1919,14 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
 
   Future<void> _loadMyInspections({bool silent = false}) async {
     try {
-      final items = await repositories.inspections.list();
+      final items = await repositories.inspections.list(
+        organizationId: _currentInspectionOrganization?.id,
+      );
       if (mounted) {
         setState(() {
           myInspections = items;
           if (!silent) apiState = 'Инспекции загружены';
-          if (_isQualityControl && _qualityQueueTimer == null) {
-            _qualityQueueTimer = Timer.periodic(const Duration(seconds: 15), (
-              _,
-            ) {
-              if (mounted &&
-                  _isQualityControl &&
-                  [14, 24, 25, 26, 27, 28].contains(screen)) {
-                unawaited(_loadMyInspections(silent: true));
-              }
-            });
-          }
+          _ensureQualityQueueRefresh();
         });
       }
     } catch (_) {
@@ -1939,6 +1934,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         setState(() => apiState = 'Ошибка загрузки инспекций');
       }
     }
+  }
+
+  void _ensureQualityQueueRefresh() {
+    if (!_isQualityControl || _qualityQueueTimer != null) return;
+    _qualityQueueTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted &&
+          _isQualityControl &&
+          [14, 24, 25, 26, 27, 28].contains(screen)) {
+        unawaited(_loadMyInspections(silent: true));
+      }
+    });
   }
 
   OrganizationSummary? get _currentInspectionOrganization {
@@ -2179,6 +2185,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _history.clear();
         apiState = '';
       });
+      await _loadMyInspections(silent: true);
       await _loadSavedDrafts();
     } finally {
       if (mounted) setState(() => _switchingInspectionWorkspace = false);
@@ -8720,7 +8727,7 @@ class _InspectorHome extends StatelessWidget {
                 style: _section,
               ),
             ),
-            for (final item in pending.take(5))
+            for (final item in pending)
               _ListTileCard(
                 icon: Icons.verified_rounded,
                 title: item.certificateNumber.isEmpty

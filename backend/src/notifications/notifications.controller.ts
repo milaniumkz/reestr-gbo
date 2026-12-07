@@ -76,11 +76,18 @@ export class NotificationsController {
     });
     const inspectionItems = inspections.map((inspection) => ({
       id: `inspection:${inspection.id}`,
-      title: inspection.certificate ? 'Инспекция завершена' : 'Инспекция в работе',
+      title: inspection.certificate ? 'Инспекция завершена' : ({
+        draft: 'Черновик инспекции',
+        submitted: 'Инспекция направлена в отдел качества',
+        quality_approved: 'Инспекция ожидает утверждения руководителя',
+        rejected: 'Инспекция возвращена на исправление',
+        approved: 'Инспекция утверждена',
+        blocked: 'Инспекция заблокирована',
+      }[inspection.status] ?? 'Инспекция в работе'),
       body: [
         inspection.vehicle.plateNumber,
         inspection.organization.name,
-        inspection.certificate?.number ?? inspection.status,
+        inspection.certificate?.number ?? inspection.certificateNumber ?? inspection.status,
       ].filter(Boolean).join(' · '),
       role: null,
       userId: null,

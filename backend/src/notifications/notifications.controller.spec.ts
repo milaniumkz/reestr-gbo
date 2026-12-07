@@ -74,6 +74,18 @@ describe('NotificationsController.list', () => {
     expect(db.inspection.findMany.mock.calls[0]?.[0]?.take).toBe(150);
   });
 
+  it.each([
+    ['draft','Черновик инспекции'],
+    ['submitted','Инспекция направлена в отдел качества'],
+    ['quality_approved','Инспекция ожидает утверждения руководителя'],
+    ['rejected','Инспекция возвращена на исправление'],
+  ])('labels %s using the actual workflow status and searchable certificate number', async(status,title)=>{
+    const db:any=listPrisma();
+    db.inspection.findMany.mockResolvedValue([{id:'old-draft',status,certificateNumber:'11114',updatedAt:new Date(),vehicle:{plateNumber:'OLDQUEUE09'},organization:{name:'Test IO'},certificate:null}]);
+    const result=await new NotificationsController(db).list({sub:'quality-user',phone:'+77000000000',roles:['inspection_org']},'1','100','11114');
+    expect(result.items).toEqual([expect.objectContaining({title,body:'OLDQUEUE09 · Test IO · 11114',entity:'inspection',entityId:'old-draft'})]);
+  });
+
   it('filters mixed notification sources and paginates after sorting', async () => {
     const db = {
       notification: {
