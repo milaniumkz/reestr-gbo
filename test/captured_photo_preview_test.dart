@@ -85,6 +85,11 @@ void main() {
         isNull,
       );
       expect(accepted, isNull);
+      await tester.runAsync(
+        () => Navigator.of(tester.element(find.byType(Image))).maybePop(),
+      );
+      await tester.pump();
+      expect(find.text('Предпросмотр фото'), findsOneWidget);
       pending.completeError(
         StateError(
           'Ошибка: Техпаспорт — детали почти неразличимы. Переснимите оригинал',

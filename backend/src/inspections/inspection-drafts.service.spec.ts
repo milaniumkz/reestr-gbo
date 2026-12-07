@@ -81,7 +81,7 @@ describe('Private server inspection drafts',()=>{
  it('rejects duplicate UUID creation instead of replacing another draft',async()=>{const f=fixture();await f.create();await expect(f.create()).rejects.toThrow('другом устройстве');});
  it('never accepts authentication data, an unknown step, or user-controlled file paths',async()=>{const f=fixture();for(const fields of [{...f.fields,password:'private'},{...f.fields,files:{path:'/etc/passwd'}},{...f.fields,screen:99}])await expect(f.service.save(actor,id,{organizationId:org,version:0,fields})).rejects.toThrow();expect(f.db.inspectionDraft.create).not.toHaveBeenCalled();});
  it('stores and returns the original photo, verifies its checksum and avoids duplicate storage',async()=>{const f=fixture();await f.create();const file={buffer:Buffer.from('original-photo-data'),originalname:'original.jpg',mimetype:'image/jpeg'};
-  const row=await f.service.upload(actor,id,'primary_tech',1,file);expect(row.version).toBe(2);expect((await f.service.file(actor,id,'primary_tech')).buffer.equals(file.buffer)).toBe(true);
+  const row=await f.service.upload(actor,id,'primary_tech',1,file);expect(row.version).toBe(2);expect((row.files as any).primary_tech.verification).toMatchObject({moderationStatus:'manual_review'});expect((await f.service.file(actor,id,'primary_tech')).buffer.equals(file.buffer)).toBe(true);
   await f.service.upload(actor,id,'primary_tech',2,file);expect(f.storage.putObject).toHaveBeenCalledTimes(1);expect(f.moderation.check).toHaveBeenCalledWith(file.buffer,'original.jpg','tech_passport');
   f.blobs.set((row.files as any).primary_tech.objectKey,Buffer.from('tampered'));await expect(f.service.file(actor,id,'primary_tech')).rejects.toThrow('повреждён');
  });

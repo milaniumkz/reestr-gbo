@@ -11,7 +11,7 @@ for n in $(seq 1 50); do
   sleep .1
 done
 kill -0 "$server_pid"
-for name in draft_transport_retry server_drafts atomic_inspection_draft own_draft_priority inspection_error_preservation new_inspection_navigation inspection_destination draft_explicit_retry inspection_workspace_roles; do
+for name in native_photo_continuation draft_transport_retry server_drafts atomic_inspection_draft own_draft_priority inspection_error_preservation new_inspection_navigation inspection_destination draft_explicit_retry inspection_workspace_roles; do
   echo "Checking browser scenario: $name"
   timeout 120 node "scripts/browser/$name.test.cjs"
 done

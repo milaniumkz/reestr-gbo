@@ -24,6 +24,7 @@ import 'dart:async';
 import 'package:flutter/material.dart' hide Text;
 import 'widgets/uppercase_text.dart';
 import 'widgets/document_image_frame.dart';
+import 'widgets/safe_photo_preview.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
@@ -647,7 +648,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   @override
   void setState(VoidCallback fn) {
     super.setState(fn);
-    if (!_restoringRecovery && _canRecover && screen >= 15 && screen <= 23) {
+    if (!_restoringRecovery &&
+        !_checkingSelectedFile &&
+        !_capturingPhoto &&
+        _canRecover &&
+        screen >= 15 &&
+        screen <= 23) {
       _recoveryTimer?.cancel();
       _recoveryTimer = Timer(
         const Duration(milliseconds: 300),
@@ -777,6 +783,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   bool qualityBusy = false;
   bool _inspectionSubmitting = false;
   bool _checkingSelectedFile = false;
+  bool _capturingPhoto = false;
   final Map<String, String> _photoReviewNotices = {};
   Map<String, String> packageDocumentNames = const {};
   Map<String, List<int>> packageDocumentBytes = const {};
@@ -849,6 +856,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (action == 'save') {
       if (bootstrapping ||
           authBusy ||
+          _capturingPhoto ||
           _checkingSelectedFile ||
           _openingDraft ||
           _inspectionSubmitting ||
@@ -1083,6 +1091,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     bool retry = false,
   }) {
     if (!kIsWeb ||
+        _checkingSelectedFile ||
         (_draftConflict && !retry) ||
         _releasedDraftIds.contains(snapshot.fields["localDraftId"])) {
       return;
@@ -1329,11 +1338,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _draftAuthors[draft.id] = record["userId"] as String? ?? owner;
         _startDraftLease(owner, draft.id);
         final version = (record['version'] as num).toInt();
+        _draftFiles[draft.id] = Map<String, dynamic>.from(
+          record['files'] as Map? ?? {},
+        );
+        _draftFieldJson[draft.id] = jsonEncode(record['fields']);
         final localVersion =
             (local?.fields['remoteVersion'] as num?)?.toInt() ?? 0;
         if (local == null || version > localVersion) {
           final fields = Map<String, dynamic>.from(record['fields'] as Map)
             ..['remoteVersion'] = version;
+          _restoreStagedPhotoNames(
+            fields,
+            Map<String, dynamic>.from(record['files'] as Map? ?? {}),
+          );
           final files = <String, List<int>>{};
           for (final type in (record['files'] as Map? ?? {}).keys) {
             if (type == 'applicant_questionnaire') continue;
@@ -1355,9 +1372,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           _draftFiles[draft.id] = Map<String, dynamic>.from(
             record['files'] as Map? ?? {},
           );
-          _draftFieldJson[draft.id] = jsonEncode(
-            {...fields}..remove('remoteVersion'),
-          );
+          _draftFieldJson[draft.id] = jsonEncode(record['fields']);
         }
       }
       _recoveryCompleted = false;
@@ -1384,6 +1399,37 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     } finally {
       if (intent == _inspectionIntent) _openingDraft = false;
     }
+  }
+
+  void _restoreStagedPhotoNames(
+    Map<String, dynamic> fields,
+    Map<String, dynamic> files,
+  ) {
+    for (final pair in [
+      ('primary_cylinder', 'cylinderPhotoName'),
+      ('primary_vehicle', 'vehiclePhotoName'),
+      ('primary_tech', 'techPassportPhotoName'),
+    ]) {
+      final file = files[pair.$1];
+      if ((fields[pair.$2] as String?)?.isNotEmpty != true &&
+          file is Map &&
+          file['name'] is String) {
+        fields[pair.$2] = file['name'];
+      }
+    }
+    final names = Map<String, dynamic>.from(
+      fields['packageDocumentNames'] as Map? ?? {},
+    );
+    for (final entry in files.entries) {
+      if (!entry.key.startsWith('primary_') &&
+          entry.key != 'applicant_questionnaire' &&
+          (names[entry.key] as String?)?.isNotEmpty != true &&
+          entry.value is Map &&
+          entry.value['name'] is String) {
+        names[entry.key] = entry.value['name'];
+      }
+    }
+    fields['packageDocumentNames'] = names;
   }
 
   bool _remoteFilesComplete(
@@ -1488,6 +1534,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           return false;
         }
         _draftAuthors[storedId] = record['userId'] as String? ?? owner;
+        _draftFiles[storedId] = Map<String, dynamic>.from(
+          record['files'] as Map? ?? {},
+        );
+        _draftFieldJson[storedId] = jsonEncode(record['fields']);
         final version = (record['version'] as num).toInt();
         if (version > ((saved.fields['remoteVersion'] as num?)?.toInt() ?? 0)) {
           final files = <String, List<int>>{};
@@ -1503,13 +1553,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             await repositories.inspections.releaseDraft(storedId);
             return false;
           }
-          saved = InspectionRecoverySnapshot(
-            fields: {
-              ...Map<String, dynamic>.from(record['fields'] as Map),
-              'remoteVersion': version,
-            },
-            files: files,
+          final fields = {
+            ...Map<String, dynamic>.from(record['fields'] as Map),
+            'remoteVersion': version,
+          };
+          _restoreStagedPhotoNames(
+            fields,
+            Map<String, dynamic>.from(record['files'] as Map? ?? {}),
           );
+          saved = InspectionRecoverySnapshot(fields: fields, files: files);
           await _recovery.save(owner, saved);
         }
         _startDraftLease(owner, storedId);
@@ -2868,11 +2920,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     required String photoType,
   }) {
     final languageCode = Localizations.localeOf(context).languageCode;
+    final owner = currentUser?.id, draft = _localDraftId;
     return capturePhotoWithPreview(
       context,
       title: title,
       requireLabelContext: labelContext,
-      validate: (file) => _validateSelectedFile(photoType, title, file),
+      validate: (file) {
+        if (currentUser?.id != owner || _localDraftId != draft)
+          throw StateError('Заполнение инспекции прервано');
+        return _validateSelectedFile(photoType, title, file);
+      },
       capture: () async {
         if (kIsWeb) {
           return pickLocalFile(
@@ -2898,7 +2955,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _captureInspectionPhoto(String kind) async {
-    unawaited(_persistInspectionRecovery());
+    if (_capturingPhoto || _checkingSelectedFile) return;
+    final captureStep = screen;
+    setState(() => _capturingPhoto = true);
+    setWebUpdateBusy("camera", true);
+    final checkpoint = _persistInspectionRecovery();
+    _rememberInspectionNavigation();
     try {
       if (!mounted) return;
       final file = await _captureReviewedPhoto(
@@ -2912,6 +2974,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         labelContext: kind == 'cylinder',
         photoType: _inspectionPhotoType(kind),
       );
+      await checkpoint;
       if (file == null) return;
       final filename = file.name;
       final bytes = file.bytes;
@@ -2939,12 +3002,22 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         apiState =
             _photoReviewNotices[_inspectionPhotoType(kind)] ?? 'Фото выбрано';
       });
+      await _persistInspectionRecovery(immediateRemote: true);
+      _rememberInspectionNavigation();
       _finishPhotoLocation(_inspectionPhotoType(kind), bytes);
     } catch (error) {
       final message = error is StateError
           ? error.message
           : _uploadErrorText(error);
       if (mounted) setState(() => apiState = message);
+    } finally {
+      setWebUpdateBusy('camera', false);
+      if (mounted) {
+        setState(() => _capturingPhoto = false);
+        if (screen == captureStep) {
+          WidgetsBinding.instance.scheduleForcedFrame();
+        }
+      }
     }
   }
 
@@ -2958,7 +3031,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           false);
 
   Future<void> _pickTechPassportFile({required bool pdf}) async {
-    unawaited(_persistInspectionRecovery());
+    if (_capturingPhoto || _checkingSelectedFile) return;
+    setState(() => _capturingPhoto = true);
+    setWebUpdateBusy("camera", true);
+    final checkpoint = _persistInspectionRecovery();
+    _rememberInspectionNavigation();
     try {
       final extensions = pdf
           ? const ['pdf']
@@ -2966,6 +3043,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final file = kIsWeb
           ? await pickLocalFile(extensions)
           : await _pickPluginFile(extensions);
+      await checkpoint;
       if (file == null) return;
       if (file.bytes.isEmpty) throw StateError('Файл пустой');
       if (file.bytes.length > 12 * 1024 * 1024) {
@@ -2998,6 +3076,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             _photoReviewNotices['tech_passport'] ??
             'Техпаспорт выбран. PDF проверяется по содержимому и данным автомобиля; фотография — только по качеству снимка';
       });
+      await _persistInspectionRecovery(immediateRemote: true);
+      _rememberInspectionNavigation();
       _finishPhotoLocation('tech_passport', file.bytes);
     } catch (error) {
       if (mounted) {
@@ -3007,6 +3087,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
               : 'Не удалось выбрать техпаспорт',
         );
       }
+    } finally {
+      setWebUpdateBusy('camera', false);
+      if (mounted) setState(() => _capturingPhoto = false);
     }
   }
 
@@ -3048,6 +3131,96 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     );
   }
 
+  Future<Map<String, dynamic>> _checkAndStagePhoto(
+    String type,
+    PickedLocalFile file,
+  ) async {
+    final owner = currentUser?.id, id = _localDraftId;
+    if (!kIsWeb || !_canRecover || owner == null || id == null) {
+      return repositories.inspections.checkPhoto(
+        type: type,
+        filename: file.name,
+        bytes: file.bytes,
+      );
+    }
+    final task = _remoteDraftQueue.then((_) async {
+      if (!mounted || currentUser?.id != owner || _localDraftId != id) {
+        throw StateError('Заполнение инспекции прервано');
+      }
+      if (_draftConflict) {
+        throw StateError(_draftSyncErrors[id] ?? draftSyncConflictMessage);
+      }
+      final version = _draftVersions[id];
+      if (version == null ||
+          !_remoteDraftIds.contains(id) ||
+          _draftFieldJson[id] == null) {
+        return repositories.inspections.checkPhoto(
+          type: type,
+          filename: file.name,
+          bytes: file.bytes,
+        );
+      }
+      final slot = switch (type) {
+        'cylinder_label' => 'primary_cylinder',
+        'vehicle_photo' => 'primary_vehicle',
+        'tech_passport' => 'primary_tech',
+        _ => type,
+      };
+      final fields = Map<String, dynamic>.from(
+        jsonDecode(_draftFieldJson[id]!) as Map,
+      );
+      final known = <String, String>{
+        for (final e in (_draftFiles[id] ?? {}).entries)
+          if (e.value is Map && e.value['checksum'] is String)
+            e.key: e.value['checksum'] as String,
+      };
+      final checksum = _draftHashes[file.bytes] ??= sha256
+          .convert(file.bytes)
+          .toString();
+      final record = await retryDraftTransport(
+        () => recoverDraftWrite(
+          write: (expected) => repositories.inspections.saveDraftFile(
+            id,
+            slot,
+            expected,
+            file.name,
+            file.bytes,
+          ),
+          read: () => repositories.inspections.draft(id),
+          id: id,
+          owner: _draftAuthors[id] ?? owner,
+          organizationId: fields['organizationId'] as String,
+          version: version,
+          fields: fields,
+          photoChecksums: {...known, slot: checksum},
+          knownPhotoChecksums: known,
+          knownFields: fields,
+          photoType: slot,
+        ),
+      );
+      if (!mounted || currentUser?.id != owner || _localDraftId != id) {
+        throw StateError('Заполнение инспекции прервано');
+      }
+      _draftVersions[id] = (record['version'] as num).toInt();
+      _draftFiles[id] = Map<String, dynamic>.from(record['files'] as Map);
+      _fullySyncedDraftIds.remove(id);
+      final verified = (_draftFiles[id]?[slot] as Map?)?['verification'];
+      if (verified is Map) return Map<String, dynamic>.from(verified);
+      // Rolling upgrade: an older backend still screens the original upload,
+      // but does not return the review reason in its draft response.
+      return repositories.inspections.checkPhoto(
+        type: type,
+        filename: file.name,
+        bytes: file.bytes,
+      );
+    });
+    _remoteDraftQueue = task.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {},
+    );
+    return task;
+  }
+
   Future<void> _validateSelectedFile(
     String type,
     String label,
@@ -3056,16 +3229,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (_checkingSelectedFile) {
       throw StateError('Дождитесь завершения проверки файла');
     }
+    await _persistInspectionRecovery(immediateRemote: true);
     setState(() {
       _checkingSelectedFile = true;
       apiState = 'Проверка файла: $label';
     });
     try {
-      final checked = await repositories.inspections.checkPhoto(
-        type: type,
-        filename: file.name,
-        bytes: file.bytes,
-      );
+      final checked = await _checkAndStagePhoto(type, file);
       if (![
         'manual_review',
         'local_checked',
@@ -3093,7 +3263,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
 
   String _uploadErrorText(Object error) {
     if (error is StateError) return error.message.toString();
-    if (error is ApiException && [400, 413, 503].contains(error.statusCode)) {
+    if (error is ApiException) {
       return error.message;
     }
     final text = error.toString();
@@ -3109,7 +3279,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     String label, {
     bool camera = false,
   }) async {
-    unawaited(_persistInspectionRecovery());
+    if (_capturingPhoto || _checkingSelectedFile) return;
     if (_isQualityControl && protectedInspectionDocuments.contains(type)) {
       setState(
         () =>
@@ -3117,6 +3287,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
       return;
     }
+    setState(() => _capturingPhoto = true);
+    setWebUpdateBusy("camera", true);
+    final checkpoint = _persistInspectionRecovery();
+    _rememberInspectionNavigation();
     try {
       PickedLocalFile? file;
       if (camera) {
@@ -3149,6 +3323,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           file = await pick();
         }
       }
+      await checkpoint;
       if (file == null) {
         if (mounted) setState(() => apiState = 'Документ не выбран');
         return;
@@ -3176,6 +3351,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           documentFileName = selectedFile.name;
           apiState = _photoReviewNotices[type] ?? 'Документ выбран: $label';
         });
+        await _persistInspectionRecovery(immediateRemote: true);
+        _rememberInspectionNavigation();
         _finishPhotoLocation(type, bytes);
       }
     } catch (error) {
@@ -3187,6 +3364,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           ? 'Разрешите доступ к камере в настройках приложения'
           : 'Не удалось выбрать или сфотографировать документ';
       if (mounted) setState(() => apiState = message);
+    } finally {
+      setWebUpdateBusy('camera', false);
+      if (mounted) setState(() => _capturingPhoto = false);
     }
   }
 
@@ -4103,7 +4283,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _startNewInspection() async {
-    if (_startingInspection || _checkingSelectedFile || _inspectionSubmitting) {
+    if (_startingInspection ||
+        _capturingPhoto ||
+        _checkingSelectedFile ||
+        _inspectionSubmitting) {
       return;
     }
     final intent = ++_inspectionIntent;
@@ -4274,7 +4457,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   void go(int index) {
-    if (_checkingSelectedFile || _openingDraft) return;
+    if (_capturingPhoto || _checkingSelectedFile || _openingDraft) return;
     final requested =
         _correctionReturnStep != null &&
             screen >= 15 &&
@@ -4336,7 +4519,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   bool get _canGoBackNow {
     if (screen >= 15 &&
         screen <= 23 &&
-        (_checkingSelectedFile || _openingDraft || _inspectionSubmitting)) {
+        (_capturingPhoto ||
+            _checkingSelectedFile ||
+            _openingDraft ||
+            _inspectionSubmitting)) {
       return false;
     }
     if (screen > 15 && screen <= 23) return true;
@@ -4347,7 +4533,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
 
   void back() {
     if (screen >= 15 && screen <= 23) {
-      if (_checkingSelectedFile || _openingDraft || _inspectionSubmitting) {
+      if (_capturingPhoto ||
+          _checkingSelectedFile ||
+          _openingDraft ||
+          _inspectionSubmitting) {
         return;
       }
       _inspectionIntent++;
@@ -5560,7 +5749,12 @@ class _AppAlertBanner extends StatelessWidget {
   _AlertTone _toneFor(String value) {
     final lower = value.toLowerCase();
     if (lower.startsWith('контроль качества:')) return _AlertTone.warning;
-    if (lower.startsWith('ошибка:')) return _AlertTone.error;
+    if (lower.startsWith('ошибка:') ||
+        (lower.startsWith('черновик') &&
+            (lower.contains('редактирует') || lower.contains('измен'))) ||
+        (lower.startsWith('откройте') && lower.contains('черновик'))) {
+      return _AlertTone.error;
+    }
     if (lower.contains('ошибка') ||
         lower.contains('error') ||
         lower.contains('offline') ||
@@ -12489,15 +12683,6 @@ class _PhotoBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final original = imageBytes;
-    final preview = original == null
-        ? null
-        : ResizeImage.resizeIfNeeded(
-            1200,
-            null,
-            MemoryImage(
-              original is Uint8List ? original : Uint8List.fromList(original),
-            ),
-          );
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -12535,20 +12720,23 @@ class _PhotoBox extends StatelessWidget {
                   if (tall) const SizedBox(height: 32),
                 ],
               )
-            : DocumentImageFrame(
-                image: preview!,
-                evictOnDispose: true,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(22),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image(
-                        image: preview,
-                        fit: BoxFit.contain,
-                        gaplessPlayback: true,
-                      ),
-                    ],
+            : SafePhotoPreview(
+                bytes: original!,
+                builder: (preview) => DocumentImageFrame(
+                  image: preview,
+                  evictOnDispose: true,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(22),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image(
+                          image: preview,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

@@ -62,6 +62,7 @@ try{
  const peer=await device('inspector-b'),peerPage=await peer.newPage();await peerPage.goto(origin+'/');await ready(peerPage);
  await peerPage.getByText('FIRST DRAFT',{exact:false}).first().click();
  await peerPage.getByText('Черновик сейчас редактирует inspector-a',{exact:false}).waitFor();
+ await peerPage.getByText('НЕ УДАЛОСЬ ВЫПОЛНИТЬ ДЕЙСТВИЕ',{exact:true}).waitFor();
  assert.equal(rows.get(first).userId,'inspector-a');
  await q.getByText('ПРОФИЛЬ',{exact:true}).last().click();
  await until(()=>!leases.has(first));
