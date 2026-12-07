@@ -661,13 +661,54 @@ class InspectionRepository {
     );
   }
 
-  Future<List<InspectionSummary>> list({int limit = 20}) async {
+  Future<List<InspectionSummary>> list({
+    int limit = 20,
+    String? organizationId,
+  }) async {
     if (AppEnvironment.isDemo) return const [];
-    final response = await _api.getJson('/inspections?limit=$limit');
-    return (response['items'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(InspectionSummary.fromJson)
-        .toList();
+    final workspace = _api.inspectionWorkspace;
+    final status = workspace == 'quality_control'
+        ? 'submitted'
+        : workspace == 'admin'
+        ? 'quality_approved'
+        : null;
+    String url(Map<String, String> query) => Uri(
+      path: '/inspections',
+      queryParameters: {...query, 'organizationId': ?organizationId},
+    ).toString();
+    List<InspectionSummary> parse(Map<String, dynamic> response) =>
+        (response['items'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(InspectionSummary.fromJson)
+            .toList();
+    Future<List<InspectionSummary>> queue() async {
+      if (status == null) return [];
+      final items = <InspectionSummary>[];
+      for (var page = 1; ; page++) {
+        final response = await _api.getJson(
+          url({'limit': '100', 'page': '$page', 'status': status}),
+        );
+        final batch = parse(response);
+        items.addAll(batch.where((item) => item.status == status));
+        final total = (response['total'] as num?)?.toInt();
+        if (total == null || batch.isEmpty || page * 100 >= total) break;
+      }
+      return items;
+    }
+
+    // The work queue is independent of the recent-history page. In particular,
+    // an old draft submitted today must remain visible until it is processed.
+    final results = await Future.wait([
+      queue(),
+      _api.getJson(url({'limit': '$limit'})).then(parse),
+    ]);
+    final unique = <String, InspectionSummary>{};
+    for (final items in results) {
+      for (final item in items) {
+        unique.putIfAbsent(item.id, () => item);
+      }
+    }
+    return unique.values.toList();
   }
 
   Future<InspectionSummary> detail(String inspectionId) async {

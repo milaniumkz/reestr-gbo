@@ -2,7 +2,7 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0;
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0,releases=0;
 async function device(owner){const c=await browser.newContext();await c.addInitScript(owner=>{for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
  await c.route('**/api/v1/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
  if(path==='/auth/refresh')value={accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}};
@@ -10,7 +10,7 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
  const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
- if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
+ if(leaseAction){if(leaseAction[2]==='release'){releases++;value={ok:true};}else value=rows.get(leaseAction[1]);}
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
   if(method==='PUT'){const body=r.postDataJSON();if((old&&old.userId!==owner)||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);}}
@@ -40,14 +40,23 @@ try{
  await p.getByRole('textbox',{name:'VIN',exact:true}).waitFor();
  await until(()=>rows.get(first)?.fields.screen===16&&rows.get(first)?.fields.correctionReturnStep===23);
  console.log('PASS error opens the affected field and saves its return checkpoint');
+ // Hand over only after the first editor drains its final save and releases.
+ // Concurrent editor conflicts are tested separately in server_drafts.
+ await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await until(()=>releases===1);
  const correctionDevice=await device('inspector-a'),fix=await correctionDevice.newPage();await fix.goto(origin+'/');await ready(fix);await fix.getByText('777AAA01',{exact:false}).first().click();await fix.getByRole('textbox',{name:'VIN',exact:true}).waitFor();console.log('PASS another device resumes the error field with its saved return destination');
- await fix.getByRole('textbox',{name:'VIN',exact:true}).fill('VIN12345678901234');await fix.getByRole('button',{name:'ПРОДОЛЖИТЬ',exact:true}).click();
+ await fix.getByRole('textbox',{name:'VIN',exact:true}).click();
+ await fix.keyboard.type('VIN12345678901234',{delay:20});
+ await fix.keyboard.press('Tab');
+ // Use the real focused editing path; changing an unfocused accessibility
+ // input value does not reliably activate Flutter text editing. Confirm its save.
+ await until(()=>rows.get(first)?.fields.screen===16&&rows.get(first)?.fields.vehicleVin==='VIN12345678901234');
+ await fix.getByRole('button',{name:'ПРОДОЛЖИТЬ',exact:true}).click();
  await fix.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).waitFor();
  await until(()=>rows.get(first)?.fields.screen===23&&rows.get(first)?.fields.vehicleVin==='VIN12345678901234');
  for(const[k,v]of Object.entries(fields))if(!['screen','vehicleVin'].includes(k))assert.deepEqual(rows.get(first).fields[k],v,k);
  for(const type of types)assert.deepEqual(blobs.get(first+'/'+type),original,type);
  assert.equal(submissions,0);console.log('PASS one correction returns to review with every other field and original photo unchanged');
- await fix.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).click();await fix.getByText('Сохранить в черновики',{exact:true}).click();await fix.getByText('МОИ ИНСПЕКЦИИ',{exact:true}).first().waitFor();
+ await fix.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).click();await fix.getByText('Сохранить в черновики',{exact:true}).click();await fix.getByText('МОИ ИНСПЕКЦИИ',{exact:true}).first().waitFor();await until(()=>releases>=2);
  const second=await device('inspector-a'),q=await second.newPage();await q.goto(origin+'/');await ready(q);await q.getByText('777AAA01',{exact:false}).first().click();await q.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).waitFor();
  console.log('PASS another device resumes the corrected inspection at review without re-entry');
-}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+}catch(e){for(const c of browser.contexts())for(const page of c.pages())console.error('BODY',await page.locator('body').innerText());console.error('LATEST_CHECKPOINT',JSON.stringify(rows.get(first)?.fields));throw e;}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

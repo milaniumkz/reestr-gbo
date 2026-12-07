@@ -1847,7 +1847,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           return;
         }
         if (restoredRoleCode == 'inspection_org') {
-          myInspections = await repositories.inspections.list();
+          myInspections = await repositories.inspections.list(
+            organizationId: _currentInspectionOrganization?.id,
+          );
+          _ensureQualityQueueRefresh();
         }
         if (restoredRoleCode == 'nca' || restoredRoleCode == 'government') {
           controlCertificates = await repositories.certificates.list();
@@ -1915,30 +1918,53 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _loadMyInspections({bool silent = false}) async {
+    final owner = currentUser?.id;
+    final workspace = repositories.api.inspectionWorkspace;
+    final organizationId = _currentInspectionOrganization?.id;
     try {
-      final items = await repositories.inspections.list();
-      if (mounted) {
+      final items = await repositories.inspections.list(
+        organizationId: organizationId,
+      );
+      if (mounted &&
+          currentUser?.id == owner &&
+          repositories.api.inspectionWorkspace == workspace &&
+          _currentInspectionOrganization?.id == organizationId) {
+        final known = myInspections
+            .where((item) => item.status == 'submitted')
+            .map((item) => item.id)
+            .toSet();
+        final newlySubmitted =
+            _isQualityControl &&
+            items.any(
+              (item) => item.status == 'submitted' && !known.contains(item.id),
+            );
         setState(() {
           myInspections = items;
           if (!silent) apiState = 'Инспекции загружены';
-          if (_isQualityControl && _qualityQueueTimer == null) {
-            _qualityQueueTimer = Timer.periodic(const Duration(seconds: 15), (
-              _,
-            ) {
-              if (mounted &&
-                  _isQualityControl &&
-                  [14, 24, 25, 26, 27, 28].contains(screen)) {
-                unawaited(_loadMyInspections(silent: true));
-              }
-            });
-          }
+          _ensureQualityQueueRefresh();
         });
+        if (silent && newlySubmitted) {
+          unawaited(_loadNotifications(silent: true));
+        }
       }
     } catch (_) {
       if (mounted && !silent) {
         setState(() => apiState = 'Ошибка загрузки инспекций');
       }
     }
+  }
+
+  void _ensureQualityQueueRefresh() {
+    if (!_isQualityControl || _qualityQueueTimer != null) return;
+    _qualityQueueTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted &&
+          _isQualityControl &&
+          [14, 24, 25, 26, 27, 28].contains(screen)) {
+        unawaited(_loadMyInspections(silent: true));
+      } else if (mounted && _isQualityControl && screen == 38) {
+        unawaited(_loadNotifications(silent: true));
+      }
+    });
   }
 
   OrganizationSummary? get _currentInspectionOrganization {
@@ -2179,6 +2205,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _history.clear();
         apiState = '';
       });
+      await _loadMyInspections(silent: true);
       await _loadSavedDrafts();
     } finally {
       if (mounted) setState(() => _switchingInspectionWorkspace = false);
@@ -2351,16 +2378,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     await _loadControlCertificates();
   }
 
-  Future<void> _loadNotifications() async {
+  Future<void> _loadNotifications({bool silent = false}) async {
+    final owner = currentUser?.id;
     try {
       final items = await repositories.notifications.list();
-      if (!mounted) return;
+      if (!mounted || currentUser?.id != owner) return;
       setState(() {
         notifications = items;
-        apiState = 'Уведомления загружены';
+        if (!silent) apiState = 'Уведомления загружены';
       });
     } catch (_) {
-      if (mounted) setState(() => apiState = 'Ошибка загрузки уведомлений');
+      if (mounted && !silent) {
+        setState(() => apiState = 'Ошибка загрузки уведомлений');
+      }
     }
   }
 
@@ -4534,6 +4564,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (target == _correctionReturnStep) _correctionReturnStep = null;
     });
     _rememberInspectionNavigation();
+    if (target == 38) unawaited(_loadNotifications(silent: true));
     if (target >= 15 && target <= 23) {
       unawaited(_persistInspectionRecovery());
     }
@@ -8720,7 +8751,7 @@ class _InspectorHome extends StatelessWidget {
                 style: _section,
               ),
             ),
-            for (final item in pending.take(5))
+            for (final item in pending)
               _ListTileCard(
                 icon: Icons.verified_rounded,
                 title: item.certificateNumber.isEmpty
