@@ -113,10 +113,13 @@ export class InspectionDraftsService {
   if(!types.has(type)||!file?.buffer?.length||file.buffer.length>12*1024*1024||!Number.isInteger(version))throw new BadRequestException('Недопустимый файл черновика');
   const row=await this.shared(actor,id);await this.assertEditable(actor,id,token);if(row.version!==version)throw changed();
   const files=row.files as Record<string,DraftFile>,checksum=createHash('sha256').update(file.buffer).digest('hex');
-  if(files[type]?.checksum===checksum)return this.dto(row,actor);
+  // Recheck current policy even for an identical original (the moderation
+  // service itself deduplicates safe in-flight/completed analysis). Reuse only
+  // the stored bytes, never a potentially stale review decision.
   const verification=await this.moderation.check(file.buffer,file.originalname,draftPhotoType(type));
-  const objectKey=`inspection-drafts/${row.userId}/${id}/${randomUUID()}`;
-  await this.storage.putObject({key:objectKey,body:file.buffer,createdById:actor.sub});
+  const sameOriginal=files[type]?.checksum===checksum;
+  const objectKey=sameOriginal?files[type].objectKey:`inspection-drafts/${row.userId}/${id}/${randomUUID()}`;
+  if(!sameOriginal)await this.storage.putObject({key:objectKey,body:file.buffer,createdById:actor.sub});
   return this.db.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
    const current=await this.shared(actor,id,tx);await this.open(current,tx);await requireDraftLease(tx,actor,id,token);

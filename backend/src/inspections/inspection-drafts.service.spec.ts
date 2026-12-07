@@ -85,6 +85,13 @@ describe('Private server inspection drafts',()=>{
   await f.service.upload(actor,id,'primary_tech',2,file);expect(f.storage.putObject).toHaveBeenCalledTimes(1);expect(f.moderation.check).toHaveBeenCalledWith(file.buffer,'original.jpg','tech_passport');
   f.blobs.set((row.files as any).primary_tech.objectKey,Buffer.from('tampered'));await expect(f.service.file(actor,id,'primary_tech')).rejects.toThrow('повреждён');
  });
+ it('rechecks an identical original against current screening and never reuses an old approval after rejection',async()=>{
+  const f=fixture();await f.create();const file={buffer:Buffer.from('original'),originalname:'x.jpg',mimetype:'image/jpeg'};
+  await f.service.upload(actor,id,'primary_cylinder',1,file);
+  f.moderation.check.mockRejectedValue(new Error('new policy refuses screen'));
+  await expect(f.service.upload(actor,id,'primary_cylinder',2,file)).rejects.toThrow('new policy refuses screen');
+  expect((await f.service.detail(actor,id)).version).toBe(2);expect(f.storage.putObject).toHaveBeenCalledTimes(1);
+ });
  it('does not store a rejected photo or update its draft',async()=>{const f=fixture();await f.create();f.moderation.check.mockRejectedValue(new Error('screen detected'));await expect(f.service.upload(actor,id,'primary_cylinder',1,{buffer:Buffer.from('screen'),originalname:'x.jpg',mimetype:'image/jpeg'})).rejects.toThrow('screen detected');expect(f.storage.putObject).not.toHaveBeenCalled();expect(f.db.inspectionDraft.updateMany).not.toHaveBeenCalled();});
  it('lists drafts only in the authenticated owner namespace and removes only that owner record',async()=>{const f=fixture();await f.create();await f.service.list(actor);expect(f.db.inspectionDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{organization:expect.objectContaining({members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}})}}));await f.service.remove(actor,id);await expect(f.service.detail(actor,id)).rejects.toThrow('не найден');});
  it('attaches staged originals through normal inspection authorization and screening',async()=>{const draft:any={assertEditable:jest.fn(async()=>{}),file:jest.fn(async()=>({file:{name:'tag.jpg',mime:'image/jpeg'},buffer:Buffer.from('original')}))};const inspections:any={uploadPhoto:jest.fn(async()=>({ok:true}))};const controller=new InspectionDraftsController(draft,inspections);await controller.attach(actor,id,'inspection-id',{type:'primary_cylinder',lat:43,lng:76});expect(inspections.uploadPhoto).toHaveBeenCalledWith('inspection-id','cylinder_label',expect.objectContaining({buffer:Buffer.from('original')}),actor,{lat:43,lng:76,draftId:id,draftToken:undefined});});
