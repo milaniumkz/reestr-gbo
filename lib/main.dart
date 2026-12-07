@@ -1918,16 +1918,34 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _loadMyInspections({bool silent = false}) async {
+    final owner = currentUser?.id;
+    final workspace = repositories.api.inspectionWorkspace;
+    final organizationId = _currentInspectionOrganization?.id;
     try {
       final items = await repositories.inspections.list(
-        organizationId: _currentInspectionOrganization?.id,
+        organizationId: organizationId,
       );
-      if (mounted) {
+      if (mounted &&
+          currentUser?.id == owner &&
+          repositories.api.inspectionWorkspace == workspace &&
+          _currentInspectionOrganization?.id == organizationId) {
+        final known = myInspections
+            .where((item) => item.status == 'submitted')
+            .map((item) => item.id)
+            .toSet();
+        final newlySubmitted =
+            _isQualityControl &&
+            items.any(
+              (item) => item.status == 'submitted' && !known.contains(item.id),
+            );
         setState(() {
           myInspections = items;
           if (!silent) apiState = 'Инспекции загружены';
           _ensureQualityQueueRefresh();
         });
+        if (silent && newlySubmitted) {
+          unawaited(_loadNotifications(silent: true));
+        }
       }
     } catch (_) {
       if (mounted && !silent) {
@@ -1943,6 +1961,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           _isQualityControl &&
           [14, 24, 25, 26, 27, 28].contains(screen)) {
         unawaited(_loadMyInspections(silent: true));
+      } else if (mounted && _isQualityControl && screen == 38) {
+        unawaited(_loadNotifications(silent: true));
       }
     });
   }
@@ -2358,16 +2378,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     await _loadControlCertificates();
   }
 
-  Future<void> _loadNotifications() async {
+  Future<void> _loadNotifications({bool silent = false}) async {
+    final owner = currentUser?.id;
     try {
       final items = await repositories.notifications.list();
-      if (!mounted) return;
+      if (!mounted || currentUser?.id != owner) return;
       setState(() {
         notifications = items;
-        apiState = 'Уведомления загружены';
+        if (!silent) apiState = 'Уведомления загружены';
       });
     } catch (_) {
-      if (mounted) setState(() => apiState = 'Ошибка загрузки уведомлений');
+      if (mounted && !silent) {
+        setState(() => apiState = 'Ошибка загрузки уведомлений');
+      }
     }
   }
 
@@ -4541,6 +4564,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (target == _correctionReturnStep) _correctionReturnStep = null;
     });
     _rememberInspectionNavigation();
+    if (target == 38) unawaited(_loadNotifications(silent: true));
     if (target >= 15 && target <= 23) {
       unawaited(_persistInspectionRecovery());
     }

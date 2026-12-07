@@ -2,7 +2,7 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0;const checks=[];
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0,noticeRequests=0;const checks=[];
 async function device(owner){const c=await browser.newContext();await c.addInitScript(owner=>{for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
  await c.route('**/api/v1/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
  if(path==='/auth/refresh')value={accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}};
@@ -15,6 +15,7 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
    ['submitted','quality_approved'].map((status,n)=>({id:'queue-'+n,status,certificateNumber:String(900+n),organizationId:org,vehicle:{plateNumber:'QUEUE'+n,vin:'VIN'+n}}));
   value={items,total:items.length};
  }
+ if(path==='/notifications'){noticeRequests++;value={items:[{id:'inspection:old-quality-5',title:'Инспекция направлена в отдел качества',body:'11114 · OLDQUEUE09',entity:'inspection',entityId:'old-quality-5',createdAt:new Date().toISOString()}]};}
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
  const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
  if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
@@ -39,8 +40,8 @@ try{
  await p.evaluate(async f=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify(f),[]),{localDraftId:first,screen:15,organizationId:org,ownerName:'PRESERVED MIXED ROLE OWNER',inspectionCertificateNumber:'777'});
  await p.goto(origin+'/');await ready(p);
  async function choose(label){await p.getByRole('button',{name:/^Режим работы/}).click();await p.getByRole('menuitem',{name:label,exact:true}).click();await p.waitForTimeout(250);}
- await p.getByText('ДОСТУПНЫ ДЛЯ ПРОВЕРКИ',{exact:true}).waitFor();await p.getByText('СВИДЕТЕЛЬСТВО 11114',{exact:true}).waitFor();assert.equal(await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).count(),0);
- await choose('РУКОВОДИТЕЛЬ');await p.getByText('ОЖИДАЮТ УТВЕРЖДЕНИЯ РУКОВОДИТЕЛЯ',{exact:true}).waitFor();await p.getByText('СВИДЕТЕЛЬСТВО 11777',{exact:true}).waitFor();
+ await p.getByText('ДОСТУПНЫ ДЛЯ ПРОВЕРКИ',{exact:true}).waitFor();await p.mouse.move(600,500);await p.mouse.wheel(0,1200);await p.getByText('СВИДЕТЕЛЬСТВО 11114',{exact:false}).waitFor();await p.mouse.wheel(0,-2500);await p.waitForTimeout(200);assert.equal(await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).count(),0);
+ await choose('РУКОВОДИТЕЛЬ');await p.getByText('ОЖИДАЮТ УТВЕРЖДЕНИЯ РУКОВОДИТЕЛЯ',{exact:true}).waitFor();await p.getByText('СВИДЕТЕЛЬСТВО 11777',{exact:false}).waitFor();
  await choose('ИНСПЕКТОР');await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).waitFor();assert.ok(checks.includes('inspector'));
  await p.getByText('PRESERVED MIXED ROLE OWNER',{exact:false}).first().click();const owner=p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true});await owner.waitFor();await owner.click();await until(async()=>await owner.inputValue()==='PRESERVED MIXED ROLE OWNER');
  await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).waitFor();
@@ -49,5 +50,7 @@ try{
  await p.reload();await ready(p);await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).waitFor();
  assert.ok(checks.filter(x=>x==='inspector').length>=3);
  const saved=await p.evaluate(id=>window.ersiInspectionRecovery.read('inspector-a',id),first);assert.equal(JSON.parse(saved.fields).ownerName,'PRESERVED MIXED ROLE OWNER');assert.equal(submissions,0);
+ await choose('ОТДЕЛ КАЧЕСТВА');const noticesBefore=noticeRequests;await p.getByText('УВЕД.',{exact:true}).last().click();await until(()=>noticeRequests>noticesBefore);await p.getByText('ИНСПЕКЦИЯ НАПРАВЛЕНА В ОТДЕЛ КАЧЕСТВА',{exact:false}).waitFor();
+ console.log('PASS old quality/manager queues are independent of recent history, every pending item is visible, and opening notifications refreshes their real status');
  console.log('PASS one account switches inspector / quality / manager; video status is checked in inspector mode; queues, draft isolation and selected mode survive switching and reload');
-}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+}catch(e){console.error('BODY',await browser.contexts()[0].pages()[0].locator('body').innerText());throw e;}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
