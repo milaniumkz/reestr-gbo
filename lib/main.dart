@@ -1135,12 +1135,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final f = {...snapshot.fields}..remove('remoteVersion');
       final id = f['localDraftId'] as String?;
       final org = f['organizationId'] as String?;
-      if (id == null ||
-          org == null ||
-          _finishedDraftIds.contains(id) ||
-          _releasedDraftIds.contains(id)) {
-        return;
-      }
+      if (id == null || org == null || _finishedDraftIds.contains(id)) return;
       _ensureDraftToken(owner, id);
       _snapshotGenerations[snapshot] ??= _draftGenerations[id] ?? 0;
       final checksums = <String, String>{
