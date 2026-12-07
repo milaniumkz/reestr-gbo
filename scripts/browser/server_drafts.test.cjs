@@ -1,10 +1,28 @@
 // Synthetic API state shared across isolated browser contexts (devices).
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
-const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
+let origin;
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map(),leases=new Map();let submissions=0;
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map(),leases=new Map();let submissions=0,exitReleases=0;
+// Unload keepalive must use a real socket: browser request interception can
+// cancel a paused request when the document is destroyed.
+const http=require('node:http'),fs=require('node:fs'),pathTools=require('node:path');
+const server=http.createServer(async(req,res)=>{
+ try {
+  const path=new URL(req.url,'http://fixture').pathname,release=path.match(/^\/api\/v1\/inspection-drafts\/([^/]+)\/release$/);
+  if(release){let data='';for await(const part of req)data+=part;const body=JSON.parse(data||'{}'),id=release[1],held=leases.get(id),owner=(req.headers.authorization||'').replace('Bearer a-',''),token=req.headers['x-draft-editor'];
+   if(body.leaseExpiresAt){assert.equal(body.leaseExpiresAt,held?.expiry);exitReleases++;}
+   if(held?.owner===owner&&held?.token===token&&(!body.leaseExpiresAt||body.leaseExpiresAt===held.expiry))leases.delete(id);
+   res.setHeader('Content-Type','application/json');res.end('{"ok":true}');return;
+  }
+  const file=pathTools.join(process.cwd(),'build/web',path==='/'?'index.html':path);
+  if(!fs.existsSync(file)||!fs.statSync(file).isFile()){res.statusCode=404;res.setHeader('Content-Type','text/html');res.end('<html><body></body></html>');return;}
+  const ext=pathTools.extname(file);res.setHeader('Content-Type',({'.js':'application/javascript','.wasm':'application/wasm','.html':'text/html','.json':'application/json','.png':'image/png','.woff2':'font/woff2'})[ext]||'application/octet-stream');fs.createReadStream(file).pipe(res);
+ }catch(e){console.error(e);res.statusCode=500;res.end();process.exitCode=1;}
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));origin='http://127.0.0.1:'+server.address().port;
+
 async function device(owner){const c=await browser.newContext();await c.addInitScript(owner=>{for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
- await c.route('**/api/v1/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
+ await c.route(url=>url.pathname.startsWith('/api/v1/')&&!/^\/api\/v1\/inspection-drafts\/[^/]+\/release$/.test(url.pathname),async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
  if(path==='/auth/refresh')value={accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}};
  if(path==='/auth/identity/status')value={required:true,verified:true};
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
@@ -12,9 +30,9 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
  if(leaseAction){const id=leaseAction[1],action=leaseAction[2],token=r.headers()['x-draft-editor'],held=leases.get(id);
   if(owner==='outsider'||!rows.has(id)){status=404;value={message:'Not found'};}
-  else if(action==='release'){if(held?.owner===owner&&held?.token===token)leases.delete(id);value={ok:true};}
+  else if(action==='release'){const expected=r.postDataJSON()?.leaseExpiresAt;if(expected){assert.equal(expected,held?.expiry);exitReleases++;}if(held?.owner===owner&&held?.token===token&&(!expected||expected===held.expiry))leases.delete(id);value={ok:true};}
   else if(held&&(held.owner!==owner||held.token!==token)){status=409;value={code:'DRAFT_IN_USE',message:'Черновик сейчас редактирует '+held.owner};}
-  else {leases.set(id,{owner,token});value=rows.get(id);}
+  else {leases.set(id,{owner,token,expiry:new Date(Date.now()+300000).toISOString()});value=rows.get(id);}
  }
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
@@ -28,6 +46,7 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
   }else value=old;
  }
  if(method==='POST'&&path.startsWith('/inspections')&&!path.includes('photo-moderation'))submissions++;
+ if(value?.id&&leases.get(value.id)?.owner===owner)value={...value,leaseExpiresAt:leases.get(value.id).expiry};
  return route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
  });return c;}
 async function ready(page){await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());await page.waitForTimeout(700);}
@@ -70,8 +89,15 @@ try{
  await until(async()=>{const r=await peerPage.evaluate(async()=>window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111'));return r&&r.files.some(f=>f.type==='primary_tech')});
  const peerOriginal=await peerPage.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111')).files.find(f=>f.type==='primary_tech').bytes));
  assert.deepEqual(Buffer.from(peerOriginal),original);
- await peerPage.getByText('ПРОФИЛЬ',{exact:true}).last().click();
- await until(()=>!leases.has(first));
+ await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+ await until(()=>!leases.has(first));assert.equal(exitReleases,1);
+ await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await until(()=>leases.get(first)?.owner==='inspector-b');
+ await until(async()=>peerPage.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId==='11111111-1111-4111-8111-111111111111'));
+ await peerPage.waitForTimeout(500);
+ await peerPage.goto(origin+'/not-found.html');
+ await until(()=>!leases.has(first));assert.equal(exitReleases,2);
+ console.log('PASS leaving the actual page releases its exact lease with keepalive; BFCache and later claims remain protected');
  assert.equal(rows.get(first).userId,'inspector-a');assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');assert.equal(submissions,0);
  console.log('PASS same-organization colleague claims the same UUID after release, restores exact original photo, and saves without duplicate records');
-}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+}finally{await browser.close();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);process.exitCode=1});

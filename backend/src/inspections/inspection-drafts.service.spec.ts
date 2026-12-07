@@ -14,7 +14,7 @@ function fixture(){
  db.$transaction=jest.fn(async(fn:any)=>fn(db));
  db.session={findUnique:jest.fn(async({where}:any)=>({id:where.id,userId:where.id==='session-a'?actor.sub:'inspector-b',expiresAt:new Date(Date.now()+3600000),user:{isBlocked:false,mustChangePassword:false}}))};
  db.auditLog={create:jest.fn(async()=>({}))};
- db.inspectionDraftLease={findUnique:jest.fn(async()=>lease),upsert:jest.fn(async({create,update}:any)=>{lease={...(lease?update:create),editor:{fullName:"Inspector"},session:{expiresAt:new Date(Date.now()+3600000),user:{}}};return lease;}),update:jest.fn(async({data}:any)=>Object.assign(lease,data)),deleteMany:jest.fn(async({where}:any)=>{if(lease&&lease.userId===where.userId&&lease.sessionId===where.sessionId&&lease.tokenHash===where.tokenHash)lease=null;return {count:1};})};
+ db.inspectionDraftLease={findUnique:jest.fn(async()=>lease),upsert:jest.fn(async({create,update}:any)=>{lease={...(lease?update:create),editor:{fullName:"Inspector"},session:{expiresAt:new Date(Date.now()+3600000),user:{}}};return lease;}),update:jest.fn(async({data}:any)=>Object.assign(lease,data)),deleteMany:jest.fn(async({where}:any)=>{if(lease&&lease.userId===where.userId&&lease.sessionId===where.sessionId&&lease.tokenHash===where.tokenHash&&(!where.expiresAt||+lease.expiresAt===+where.expiresAt))lease=null;return {count:1};})};
  db.inspectionDraft.update=jest.fn(async({data}:any)=>{row={...row,...data,version:row.version+1};return structuredClone(row)});
  db.inspectionDraft.delete=jest.fn(async()=>{row=null;return {}});
  db.inspection.findUnique=jest.fn(async()=>null);
@@ -74,6 +74,24 @@ describe('Private server inspection drafts',()=>{
   }
  });
  it('a released heartbeat cannot silently reclaim a colleague draft',async()=>{const f=fixture();await f.create();await f.service.release(actor,id);await expect(f.service.claim(actor,id,undefined,true)).rejects.toThrow('Откройте общий черновик');});
+ it('never lets a late autosave by the original author reclaim a released draft',async()=>{
+  const f=fixture();await f.create();await f.service.release(actor,id);
+  await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'late'}})).rejects.toThrow('Откройте общий черновик');
+  expect((await f.service.detail(actor,id)).fields).not.toMatchObject({ownerName:'late'});
+  await f.service.claim(actor,id);expect(await f.service.save(actor,id,{organizationId:org,version:1,fields:f.fields})).toMatchObject({version:2});
+ });
+ it('a delayed browser-exit release cannot delete a newer claim even with the same tab token',async()=>{
+  const f=fixture();await f.create();const lease=await f.db.inspectionDraftLease.findUnique({where:{draftId:id}});
+  const expiredPage=new Date(+lease.expiresAt-1000).toISOString();
+  await f.service.release(actor,id,undefined,expiredPage);
+  expect((await f.service.detail(actor,id)).leaseExpiresAt).toEqual(lease.expiresAt);
+  await f.service.release(actor,id,undefined,lease.expiresAt.toISOString());
+  expect((await f.service.detail(actor,id)).leaseExpiresAt).toBeNull();
+ });
+ it('rejects malformed exit timestamps without clearing the editor',async()=>{
+  const f=fixture();await f.create();await expect(f.service.release(actor,id,undefined,'bad-date')).rejects.toThrow('Недопустимая');
+  expect((await f.service.detail(actor,id)).leaseExpiresAt).not.toBeNull();
+ });
  it('scopes separate tabs by their editor token, not only their account',async()=>{const f=fixture();await f.create();await f.service.release(actor,id);const one='11111111-1111-4111-8111-111111111111',two='22222222-2222-4222-8222-222222222222';await f.service.claim(actor,id,one);await expect(f.service.claim(actor,id,two)).rejects.toThrow('сейчас редактирует');await f.service.release(actor,id,two);await expect(f.service.claim(actor,id,two)).rejects.toThrow('сейчас редактирует');});
  it.each(['quality_control','admin'])('refuses %s accounts even inside the same organization',async role=>{const f=fixture();f.setRole(role);await expect(f.create()).rejects.toThrow('только инспектору');expect(f.db.inspectionDraft.create).not.toHaveBeenCalled();});
  it('refuses inactive or unrelated organization membership',async()=>{const f=fixture();f.setMember(false);await expect(f.create()).rejects.toThrow('Нет доступа');});

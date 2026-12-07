@@ -56,7 +56,7 @@ export class InspectionDraftsService {
   const same=old?.userId===actor.sub&&old?.sessionId===actor.sid&&old?.tokenHash===draftTokenHash(actor,token);
   if(heartbeat&&!same)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
   if(activeDraftLease(old)&&!same)throw draftBusy(old);
-  if(!explicit&&!same&&row.userId!==actor.sub)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
+  if(!explicit&&!same)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
   const session=await tx.session.findUnique({where:{id:actor.sid},include:{user:true}});
   if(!session||session.userId!==actor.sub||session.revokedAt||session.expiresAt<=new Date()||session.user.isBlocked||session.user.mustChangePassword||(actor.pv!=null&&session.user.passwordVersion!==actor.pv))throw new ForbiddenException('Войдите заново');
   const data={userId:actor.sub,sessionId:actor.sid,tokenHash:draftTokenHash(actor,token),expiresAt:new Date(Date.now()+DRAFT_LEASE_MS)};
@@ -79,9 +79,15 @@ export class InspectionDraftsService {
    return this.dto(await this.shared(actor,id,tx),actor);
   });
  }
- async release(actor:RequestUser,id:string,token?:string){
-  await this.inspector(actor);await this.shared(actor,id);
-  await this.db.inspectionDraftLease.deleteMany({where:{draftId:id,userId:actor.sub,sessionId:actor.sid??'',tokenHash:draftTokenHash(actor,token)}});return {ok:true};
+ async release(actor:RequestUser,id:string,token?:string,leaseExpiresAt?:string){
+  if(leaseExpiresAt!=null&&(typeof leaseExpiresAt!=='string'||!Number.isFinite(Date.parse(leaseExpiresAt))))throw new BadRequestException('Недопустимая блокировка черновика');
+  await this.inspector(actor);
+  return this.db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+   await this.shared(actor,id,tx);
+   await tx.inspectionDraftLease.deleteMany({where:{draftId:id,userId:actor.sub,sessionId:actor.sid??'',tokenHash:draftTokenHash(actor,token),...(leaseExpiresAt?{expiresAt:new Date(leaseExpiresAt)}:{})}});
+   return {ok:true};
+  });
  }
  async assertEditable(actor:RequestUser,id:string,token?:string){
   await this.inspector(actor);await this.db.$transaction(async tx=>{
@@ -96,7 +102,7 @@ export class InspectionDraftsService {
   try{return await this.db.$transaction(async tx=>{
    if(input.version===0){
     const row=await tx.inspectionDraft.create({data:{id,userId:actor.sub,organizationId:input.organizationId,fields}});
-    await this.open(row,tx);await this.renew(tx,actor,row,false,token);
+    await this.open(row,tx);await this.renew(tx,actor,row,true,token);
    }else{
     await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
     const row=await this.shared(actor,id,tx);

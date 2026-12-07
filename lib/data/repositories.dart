@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'api_client.dart';
+import 'draft_transport_retry.dart';
 import '../platform/session_refresh_lock.dart';
 import 'public_offer.dart';
 import 'app_environment.dart';
@@ -800,11 +801,15 @@ class InspectionRepository {
         '/inspection-drafts/$id/${heartbeat ? 'heartbeat' : 'claim'}',
         {},
       )
-      .timeout(const Duration(seconds: 20));
+      .timeout(const Duration(seconds: 20))
+      .then(_api.rememberDraftLease);
   Future<void> releaseDraft(String id) async {
-    await _api
-        .postJson('/inspection-drafts/$id/release', {})
-        .timeout(const Duration(seconds: 15));
+    await retryDraftTransport(
+      () => _api
+          .postJson('/inspection-drafts/$id/release', {})
+          .timeout(const Duration(seconds: 15)),
+    );
+    _api.forgetDraftLease(id);
   }
 
   Future<Map<String, dynamic>> draft(String id) => _api
@@ -821,7 +826,8 @@ class InspectionRepository {
         'version': version,
         'fields': fields,
       })
-      .timeout(const Duration(seconds: 20));
+      .timeout(const Duration(seconds: 20))
+      .then(_api.rememberDraftLease);
   Future<Map<String, dynamic>> saveDraftFile(
     String id,
     String type,
@@ -837,7 +843,8 @@ class InspectionRepository {
         contentType: _contentTypeFor(name),
         fields: {'version': '$version'},
       )
-      .timeout(const Duration(seconds: 60));
+      .timeout(const Duration(seconds: 60))
+      .then(_api.rememberDraftLease);
   Future<Uint8List> draftFile(String id, String type) => _api
       .getBytes('/inspection-drafts/$id/files/$type')
       .timeout(const Duration(seconds: 60));

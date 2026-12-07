@@ -1,3 +1,4 @@
+import 'platform/draft_exit.dart';
 import 'platform/inspection_navigation.dart';
 import 'data/draft_transport_retry.dart';
 import 'data/inspection_position.dart';
@@ -617,6 +618,35 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     await _remoteDraftQueue;
   }
 
+  void _handleDraftPageLifecycle(bool leaving) {
+    if (leaving) {
+      final id = _activeEditingDraftId;
+      if (id == null) return;
+      _draftLeaseTimer?.cancel();
+      _remoteDraftTimer?.cancel();
+      _recoveryTimer?.cancel();
+      _activeEditingDraftId = null;
+      _releasedDraftIds.add(id);
+      _draftConflict = true;
+    } else if (_canRecover &&
+        _localDraftId != null &&
+        screen >= 15 &&
+        screen <= 23) {
+      unawaited(_restoreDraftAfterPageReturn());
+    }
+  }
+
+  Future<void> _restoreDraftAfterPageReturn() async {
+    if (_openingDraft) return;
+    _openingDraft = true;
+    try {
+      await _remoteDraftQueue;
+      await _restoreInspectionRecovery(draftId: _localDraftId);
+    } finally {
+      _openingDraft = false;
+    }
+  }
+
   void _rememberInspectionNavigation() {
     final owner = currentUser?.id, id = _localDraftId;
     if (_canRecover &&
@@ -828,6 +858,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     repositories.onSessionInvalidated = _onSessionInvalidated;
     configureWebUpdates(_handleWebUpdate);
+    configureDraftPageLifecycle(_handleDraftPageLifecycle);
     _loadInitialData();
   }
 
@@ -840,6 +871,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _draftLeaseTimer?.cancel();
     repositories.onSessionInvalidated = null;
     configureWebUpdates(null);
+    configureDraftPageLifecycle(null);
     setWebPushAvailable(false);
     super.dispose();
   }
