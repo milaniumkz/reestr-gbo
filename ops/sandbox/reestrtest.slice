@@ -1,0 +1,9 @@
+[Unit]
+Description=Resource boundary for isolated ERSI test services
+[Slice]
+CPUQuota=100%
+CPUWeight=10
+MemoryHigh=1024M
+MemoryMax=1536M
+MemorySwapMax=0
+TasksMax=512

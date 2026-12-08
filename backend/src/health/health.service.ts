@@ -13,6 +13,7 @@ export class HealthService {
     return {
       ok: true,
       service: 'ersi-gbo-backend',
+      ...(process.env.APP_ENVIRONMENT==='sandbox'?{environment:'sandbox'}:{}),
       timestamp: new Date().toISOString(),
     };
   }

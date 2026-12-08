@@ -1,0 +1,27 @@
+[Unit]
+Description=ERSI isolated test backend
+After=network.target reestr-test-containers.service
+Requires=reestr-test-containers.service
+RequiresMountsFor=/opt/reestr-test/data
+[Service]
+User=reestr-test
+Group=reestr-test
+Slice=reestrtest.slice
+WorkingDirectory=/opt/reestr-test/app/backend
+EnvironmentFile=/opt/reestr-test/private/backend.env
+ExecStart=/usr/bin/node dist/src/main.js
+Restart=always
+RestartSec=5
+OOMScoreAdjust=800
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/reestr-test/data
+InaccessiblePaths=-/opt/reestr/storage -/opt/reestr/private -/opt/reestr/app/backend/.env
+UMask=0027
+MemoryMax=640M
+StandardOutput=append:/opt/reestr-test/data/logs/backend.log
+StandardError=append:/opt/reestr-test/data/logs/backend-error.log
+[Install]
+WantedBy=multi-user.target

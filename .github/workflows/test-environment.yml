@@ -1,0 +1,74 @@
+name: Isolated test environment
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        options: [provision, verify, update]
+        default: verify
+      delivery_public_key:
+        description: Base64 PEM RSA-3072 public key for encrypted initial access delivery
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            admin/package-lock.json
+      - name: Build the same backend and admin against a relative API
+        if: inputs.operation != 'verify'
+        env:
+          NEXT_PUBLIC_API_URL: /api/v1
+          NEXT_PUBLIC_RECOVERY_URL: /admin/recovery/
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          (cd backend && npm ci && npm run prisma:generate && npm run build)
+          (cd admin && npm ci && npm run build)
+      - uses: subosito/flutter-action@v2
+        if: inputs.operation != 'verify'
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+          cache: true
+      - name: Build real web application for the test origin
+        if: inputs.operation != 'verify'
+        run: |
+          flutter pub get
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=RECOVERY_PAGE_URL=https://test.89-207-255-42.sslip.io/admin/recovery/ --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
+          python3 scripts/stamp_web_frontend.py "$(git rev-parse HEAD)"
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Provision or verify the separate test services
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          SANDBOX_OPERATION: ${{ inputs.operation }}
+          SANDBOX_DELIVERY_PUBLIC_KEY: ${{ inputs.delivery_public_key }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          bash ops/publish-test-environment.sh
+      - uses: actions/upload-artifact@v4
+        if: inputs.operation == 'provision'
+        with:
+          name: test-environment-access
+          path: ${{ runner.temp }}/test-environment-access.enc.json
+          retention-days: 7
