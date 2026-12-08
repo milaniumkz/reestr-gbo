@@ -1,0 +1,27 @@
+[Unit]
+Description=ERSI isolated test admin
+After=reestr-test-backend.service
+RequiresMountsFor=/opt/reestr-test/data
+[Service]
+User=reestr-test
+Group=reestr-test
+Slice=reestrtest.slice
+WorkingDirectory=/opt/reestr-test/app/admin
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+Environment=NEXT_PUBLIC_API_URL=/api/v1
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -p 3103 -H 127.0.0.1
+Restart=always
+RestartSec=5
+OOMScoreAdjust=800
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/reestr-test/data /opt/reestr-test/app/admin/.next/cache
+InaccessiblePaths=-/opt/reestr/storage -/opt/reestr/private -/opt/reestr/app/backend/.env
+MemoryMax=256M
+StandardOutput=append:/opt/reestr-test/data/logs/admin.log
+StandardError=append:/opt/reestr-test/data/logs/admin-error.log
+[Install]
+WantedBy=multi-user.target

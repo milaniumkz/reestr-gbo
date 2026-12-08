@@ -1,3 +1,4 @@
+import {SANDBOX_ORIGIN} from '../common/sandbox-environment';
 import {BadRequestException,Injectable,Logger,OnModuleDestroy,OnModuleInit} from '@nestjs/common';
 import {readFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
@@ -13,7 +14,7 @@ export function releaseVersion(manifest:string,index:string):string|undefined {
   try {const {version}=JSON.parse(manifest);return /^[a-f0-9]{40}$/.test(version)&&index.includes(`name="ersi-release" content="${version}"`)?version:undefined;}catch{return undefined;}
 }
 export function validAppSubscription(body:any,origin:string){
- return origins.has(origin)&&validPushEndpoint(body?.subscription?.endpoint)&&
+ return (process.env.APP_ENVIRONMENT==='sandbox'?origin===SANDBOX_ORIGIN:origins.has(origin))&&validPushEndpoint(body?.subscription?.endpoint)&&
   Buffer.byteLength(body.subscription.endpoint,'utf8')<2000&&
   /^[-_A-Za-z0-9]{87}$/.test(body?.subscription?.keys?.p256dh??'')&&/^[-_A-Za-z0-9]{22}$/.test(body?.subscription?.keys?.auth??'');
 }
@@ -73,7 +74,7 @@ export class WebReleaseService implements OnModuleInit,OnModuleDestroy {
     try{
      if(!validPushEndpoint(row.endpoint))throw Object.assign(new Error('Invalid endpoint'),{statusCode:410});
      const kk=row.language==='kk';
-     await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:decryptSecret(row.auth)}},JSON.stringify({type:'web_release',version,title:kk?'Сайттың жаңа нұсқасы':'Новая версия ЕРСИ ГБО',body:kk?'Сайтты ашып, бетті жаңартыңыз.':'Откройте сайт и обновите страницу.'}),{vapidDetails:{subject:'https://ersigbo.kz',...keys},TTL:604800,urgency:'normal',topic:'ersi-web-release',timeout:5000});
+     await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:decryptSecret(row.auth)}},JSON.stringify({type:'web_release',version,title:kk?'Сайттың жаңа нұсқасы':'Новая версия ЕРСИ ГБО',body:kk?'Сайтты ашып, бетті жаңартыңыз.':'Откройте сайт и обновите страницу.'}),{vapidDetails:{subject:process.env.APP_ENVIRONMENT==='sandbox'?SANDBOX_ORIGIN:'https://ersigbo.kz',...keys},TTL:604800,urgency:'normal',topic:'ersi-web-release',timeout:5000});
      await this.db.webPushSubscription.updateMany({where:{id:row.id,endpoint:row.endpoint,p256dh:row.p256dh,auth:row.auth,userId:row.userId,active:true},data:{lastRelease:version,failures:0,nextAttemptAt:new Date()}});
     }catch(error){
      const expired=[404,410].includes(Number((error as {statusCode?:number}).statusCode));

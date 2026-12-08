@@ -43,6 +43,13 @@ jobs:
       - run: npm run prisma:generate
       - run: npm run build
       - run: npm test -- --runInBand
+      - name: Check isolated test environment helpers
+        run: |
+          for script in ../ops/publish-test-environment.sh ../ops/sandbox/*.sh; do bash -n "$script"; done
+          node --check ../ops/sandbox/seed.cjs
+          node --check ../ops/sandbox/verify.cjs
+          node --test ../ops/sandbox/envelope.test.cjs
+          python3 -m py_compile ../ops/sandbox/configure.py
 
   admin:
     runs-on: ${{ (github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[hosted-ci]')) && fromJSON('["ubuntu-latest"]') || fromJSON('["milanium-mac-arm64", "repo-reestr-gbo"]') }}

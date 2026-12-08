@@ -1,0 +1,16 @@
+[Unit]
+Description=Isolated test containers after their dedicated filesystem is mounted
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+RequiresMountsFor=/opt/reestr-test/data
+[Service]
+Slice=reestrtest.slice
+ExecStart=/bin/bash /opt/reestr-test/app/ops/containers.sh
+ExecStop=/usr/bin/docker stop --time 10 reestr-test-postgres reestr-test-redis reestr-test-identity
+Restart=always
+RestartSec=5
+MemoryMax=64M
+OOMScoreAdjust=800
+[Install]
+WantedBy=multi-user.target
