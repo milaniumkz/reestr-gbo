@@ -5,4 +5,4 @@ void rememberDraftExit(
 ) {}
 void forgetDraftExit([String? url]) {}
 
-void configureDraftPageLifecycle(void Function(bool)? handler) {}
+void configureDraftPageLifecycle(bool Function(bool)? handler) {}

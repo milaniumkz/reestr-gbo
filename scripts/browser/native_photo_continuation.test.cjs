@@ -6,7 +6,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  const context=await browser.newContext({viewport:{width:393,height:760}});
- const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0;
+ const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0;
  await context.addInitScript(({owner,org})=>{
   for(const[k,v]of Object.entries({accessToken:'synthetic',refreshToken:'synthetic-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));
   localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));
@@ -22,7 +22,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
   if(path==='/inspection-drafts')value={items:[...rows.values()]};
   if(path==='/inspections/location/resolve')value={address:'Тестовый адрес 1'};
   const lease=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
-  if(lease)value=lease[2]==='release'?{ok:true}:rows.get(lease[1]);
+  if(lease){if(lease[2]==='release')releases++;value=lease[2]==='release'?{ok:true}:rows.get(lease[1]);}
   const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
   if(m){const key=m[1],type=m[2],old=rows.get(key);
    if(method==='PUT'){const b=req.postDataJSON();assert.equal(b.version,old?.version||0);value={id:key,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:b.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(key,value);}
@@ -67,13 +67,19 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    const label=n===2?'СФОТОГРАФИРОВАТЬ БУМАЖНЫЙ ТЕХПАСПОРТ':'СДЕЛАТЬ ФОТО';
    await page.getByRole('button',{name:label,exact:true}).click();
    const chooser=await camera;
+   // Mobile Safari may pagehide the web page while its native camera is open.
+   // This is a suspension, not a handover of the draft to another inspector.
+   const releasesBeforeCamera=releases;
+   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
    await chooser.setFiles({name:'camera-'+n+'.jpg',mimeType:'image/jpeg',buffer:originals[n]});
+   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
    await page.getByText('ПРЕДПРОСМОТР ФОТО',{exact:true}).waitFor();
    await page.getByRole('button',{name:'ИСПОЛЬЗОВАТЬ ФОТО',exact:true}).click();
    await until(()=>blobs.has(slots[n]));
    await page.getByText('ПРЕДПРОСМОТР ФОТО',{exact:true}).waitFor({state:'detached'});
    await until(async()=>{const r=await page.evaluate(({owner,id})=>window.ersiInspectionRecovery.read(owner,id),{owner,id});return r&&r.files.some(f=>f.type===slots[n])});
    assert.equal(navigations,initialNavigations,'accepting camera photo must not navigate/reload');
+   assert.equal(releases,releasesBeforeCamera,'native camera suspension must retain the draft lease');
    assert.equal(rows.get(id).fields.ownerName,'ORIGINAL OWNER');
    assert.deepEqual(blobs.get(slots[n]),originals[n]);
    assert.equal(uploads.get(slots[n]),1,'original upload should not repeat for moderation/checkpoint');
