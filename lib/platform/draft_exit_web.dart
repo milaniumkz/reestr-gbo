@@ -6,8 +6,8 @@ import 'dart:js_interop_unsafe';
 
 final _requests = <String, Map<String, Object>>{};
 bool _listening = false;
-void Function(bool)? _lifecycle;
-void configureDraftPageLifecycle(void Function(bool)? handler) {
+bool Function(bool)? _lifecycle;
+void configureDraftPageLifecycle(bool Function(bool)? handler) {
   _lifecycle = handler;
 }
 
@@ -21,7 +21,7 @@ void rememberDraftExit(String url, Map<String, String> headers, String expiry) {
   if (_listening) return;
   _listening = true;
   html.window.onPageHide.listen((event) {
-    _lifecycle?.call(true);
+    if (_lifecycle?.call(true) == false) return;
     for (final entry in _requests.entries) {
       try {
         (html.window as JSObject).callMethod<JSAny?>(

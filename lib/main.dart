@@ -618,10 +618,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     await _remoteDraftQueue;
   }
 
-  void _handleDraftPageLifecycle(bool leaving) {
+  bool _handleDraftPageLifecycle(bool leaving) {
+    // Native phone cameras can suspend the page without ending the editor.
+    // Keep both the in-memory photo flow and its server lease intact.
+    if (_capturingPhoto || _checkingSelectedFile) return false;
     if (leaving) {
       final id = _activeEditingDraftId;
-      if (id == null) return;
+      if (id == null) return true;
       _draftLeaseTimer?.cancel();
       _remoteDraftTimer?.cancel();
       _recoveryTimer?.cancel();
@@ -634,6 +637,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         screen <= 23) {
       unawaited(_restoreDraftAfterPageReturn());
     }
+    return true;
   }
 
   Future<void> _restoreDraftAfterPageReturn() async {
@@ -3292,7 +3296,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (_checkingSelectedFile) {
       throw StateError('Дождитесь завершения проверки файла');
     }
-    await _persistInspectionRecovery(immediateRemote: true);
+    await _persistInspectionRecovery(immediateRemote: true, retryRemote: true);
     setState(() {
       _checkingSelectedFile = true;
       apiState = 'Проверка файла: $label';
