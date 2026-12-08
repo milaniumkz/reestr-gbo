@@ -3,6 +3,7 @@ const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=requ
 const {PrismaClient}=require(require.resolve('@prisma/client',{paths:[process.cwd()]}));
 const bcrypt=require(require.resolve('bcryptjs',{paths:[process.cwd()]}));
 const sharp=require(require.resolve('sharp',{paths:[process.cwd()]}));
+assert.equal(process.env.APP_ENVIRONMENT,'sandbox');
 require(path.join(process.cwd(),'dist/src/common/sandbox-environment')).assertSandboxConfiguration(process.env);
 const db=new PrismaClient(),origin='https://test.89-207-255-42.sslip.io',uid=[],sessions=[],draftId=crypto.randomUUID();let fileKey;
 async function api(route,{token,editor,body,method='GET',status}={}){
@@ -22,7 +23,7 @@ async function api(route,{token,editor,body,method='GET',status}={}){
  const page=await fetch(origin);assert.match(await page.text(),/ersi-sandbox-banner/);assert.equal(page.headers.get('x-ersi-environment'),'sandbox');
  const adminPage=await fetch(origin+'/admin/');assert.equal(adminPage.status,200);assert.match(await adminPage.text(),/ersi-sandbox-banner/);
  const org=await db.organization.findUniqueOrThrow({where:{bin:'990000000001'}});
- assert.equal((await db.technicalSetting.findUniqueOrThrow({where:{key:'inspectorVideoIdentityEnabled'}})).value,true);
+ const videoRequired=(await db.technicalSetting.findUniqueOrThrow({where:{key:'inspectorVideoIdentityEnabled'}})).value===true;
  const password=crypto.randomBytes(24).toString('base64url'),hash=await bcrypt.hash(password,12),actors=[];
  for(let n=0;n<2;n++){
   const user=await db.user.create({data:{fullName:'Автотест изолированного контура',phone:'+770'+String(crypto.randomInt(10000000,99999999)),passwordHash:hash,mustChangePassword:false,roles:{create:[{role:'inspection_org'}]},memberships:{create:[{organizationId:org.id,role:'inspector'}]}}});uid.push(user.id);
@@ -31,11 +32,11 @@ async function api(route,{token,editor,body,method='GET',status}={}){
   actors.push({user,token:login.accessToken,editor:crypto.randomUUID(),sid:payload.sid});sessions.push(login.accessToken);
  }
  const [a,b]=actors;
- const before=await api('/api/v1/auth/identity/status',{token:a.token});assert.equal(before.required,true);assert.equal(before.verified,false);
- await api('/api/v1/inspection-drafts',{token:a.token,status:403});
+ const before=await api('/api/v1/auth/identity/status',{token:a.token});assert.equal(before.required,videoRequired);assert.equal(before.verified,!videoRequired);
+ await api('/api/v1/inspection-drafts',{token:a.token,status:videoRequired?403:200});
  // This permission is attached only to two short-lived smoke-test sessions in
  // this physically separate DB. Real test employees remain unenrolled/unverified.
- await db.session.updateMany({where:{id:{in:actors.map(x=>x.sid)},userId:{in:uid}},data:{identityVerifiedAt:new Date()}});
+ if(videoRequired)await db.session.updateMany({where:{id:{in:actors.map(x=>x.sid)},userId:{in:uid}},data:{identityVerifiedAt:new Date()}});
  await db.auditLog.create({data:{action:'sandbox.smoke.test_session_authorized',entity:'session',metadata:{userIds:uid,productionTouched:false}}});
  let record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:a.token,editor:a.editor,body:{organizationId:org.id,version:0,fields:{localDraftId:draftId,organizationId:org.id,screen:15,inspectionCertificateNumber:'SMOKE-'+draftId,ownerName:'Проверка сохранения',ownerKind:'individual'}}});
  const pixels=crypto.randomBytes(800*600*3),original=await sharp(pixels,{raw:{width:800,height:600,channels:3}}).jpeg({quality:92}).toBuffer();
@@ -57,7 +58,7 @@ async function api(route,{token,editor,body,method='GET',status}={}){
  assert.equal(await db.inspection.count({where:{id:draftId}}),0);
  assert.equal(await db.inspectionDraft.count({where:{id:draftId}}),0);
  const engine=await fetch(process.env.IDENTITY_ENGINE_URL+'/health');const health=await engine.json();assert(health.ready&&health.liveness);
- console.log(JSON.stringify({sandboxHealthy:true,database:name,webAndAdminBanner:true,drafts:'real API save, exact original bytes, conflict, release, colleague continuation and same UUID verified',productionDataCopied:false,inspectorVideoRequired:true,independentIdentityEngine:true}));
+ console.log(JSON.stringify({sandboxHealthy:true,database:name,webAndAdminBanner:true,drafts:'real API save, exact original bytes, conflict, release, colleague continuation and same UUID verified',productionDataCopied:false,inspectorVideoRequired:videoRequired,independentIdentityEngine:true}));
 })().catch(error=>{console.error('Sandbox verification failed:',error.message);process.exitCode=1;}).finally(async()=>{
  for(const token of sessions){try{await api('/api/v1/auth/logout',{method:'POST',token,body:{},status:201});}catch{}}
  if(uid.length){await db.inspectionDraft.deleteMany({where:{id:draftId,userId:{in:uid}}});await db.storageObject.deleteMany({where:{createdById:{in:uid}}});await db.auditLog.updateMany({where:{actorId:{in:uid}},data:{actorId:null}});await db.user.deleteMany({where:{id:{in:uid},fullName:'Автотест изолированного контура'}});

@@ -1684,7 +1684,7 @@ export default function AdminDashboard() {
           {error && <div className="error">{error}</div>}
           {!passwordChangeToken && <p>Нажимая «Войти», вы принимаете условия <a href="/legal/offer-ru-v1.html" target="_blank" rel="noopener noreferrer">публичной оферты</a>.</p>}
           <button type="submit" disabled={loading}>{loading ? 'Подождите...' : passwordChangeToken ? 'Сменить пароль и войти' : 'Войти'}</button>
-          {!passwordChangeToken && <a href="https://tech.89-207-255-42.sslip.io/tech/recovery/">Забыли пароль</a>}
+          {!passwordChangeToken && <a href={process.env.NEXT_PUBLIC_RECOVERY_URL ?? "https://tech.89-207-255-42.sslip.io/tech/recovery/"}>Забыли пароль</a>}
           {passwordChangeToken && <button type="button" className="smallButton" disabled={loading} onClick={() => { setPasswordChangeToken(null); setNewPassword(''); setConfirmation(''); setError(''); }}>Вернуться ко входу</button>}
         </form>
       </main>

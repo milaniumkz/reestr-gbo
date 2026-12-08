@@ -128,7 +128,11 @@ class _PasswordAccessScreenState extends State<PasswordAccessScreen> {
       final token = await widget.auth.approveRecovery(id);
       if (mounted) {
         setState(() {
-          link = 'https://tech.89-207-255-42.sslip.io/tech/recovery/#$token';
+          const recoveryPage = String.fromEnvironment(
+            'RECOVERY_PAGE_URL',
+            defaultValue: 'https://tech.89-207-255-42.sslip.io/tech/recovery/',
+          );
+          link = '$recoveryPage#$token';
           requests.removeWhere((r) => r['id'] == id);
         });
       }

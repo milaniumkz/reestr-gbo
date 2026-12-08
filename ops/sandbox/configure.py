@@ -21,6 +21,7 @@ if not (private/'backend.env').exists():
  (private/'backend.env').write_text(''.join(f'{k}={v}\n' for k,v in values.items()));os.chmod(private/'backend.env',0o600)
 else:values=dict(line.split('=',1) for line in (private/'backend.env').read_text().splitlines() if '=' in line)
 from urllib.parse import urlparse
+assert values.get('APP_ENVIRONMENT')=='sandbox'
 pg=urlparse(values['DATABASE_URL']);redis=urlparse(values['REDIS_URL'])
 assert pg.hostname=='127.0.0.1' and pg.port==55432 and pg.path=='/reestr_test'
 # PostgreSQL superuser credentials are separate from the application role.

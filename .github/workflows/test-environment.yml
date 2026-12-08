@@ -34,6 +34,7 @@ jobs:
         if: inputs.operation != 'verify'
         env:
           NEXT_PUBLIC_API_URL: /api/v1
+          NEXT_PUBLIC_RECOVERY_URL: /admin/recovery/
           NEXT_TELEMETRY_DISABLED: '1'
         run: |
           (cd backend && npm ci && npm run prisma:generate && npm run build)
@@ -48,7 +49,7 @@ jobs:
         if: inputs.operation != 'verify'
         run: |
           flutter pub get
-          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=RECOVERY_PAGE_URL=https://test.89-207-255-42.sslip.io/admin/recovery/ --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
           python3 scripts/stamp_web_frontend.py "$(git rev-parse HEAD)"
       - uses: webfactory/ssh-agent@v0.9.0
         with:

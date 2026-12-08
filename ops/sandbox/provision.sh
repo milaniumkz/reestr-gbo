@@ -9,6 +9,7 @@ base=/opt/reestr-test
 if [[ "$op" == verify ]]; then
  test -s "$base/private/backend.env"
  set -a; . "$base/private/backend.env"; set +a
+ [[ "${APP_ENVIRONMENT:-}" == sandbox ]]
  cd "$base/app/backend"
  node "$work/ops/verify.cjs"
  exit
@@ -93,6 +94,7 @@ chmod -R a+rX "$base/app"
 install -d -m750 -o reestr-test -g reestr-test "$base/app/admin/.next/cache"
 printf '%s\n' "$version" > "$base/app/VERSION"
 set -a; . "$base/private/backend.env"; set +a
+ [[ "${APP_ENVIRONMENT:-}" == sandbox ]]
 cd "$base/app/backend"
 node -e 'require("./dist/src/common/sandbox-environment").assertSandboxConfiguration(process.env)'
 ./node_modules/.bin/prisma migrate deploy

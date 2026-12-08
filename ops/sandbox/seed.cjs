@@ -45,7 +45,7 @@ const db=new PrismaClient(),base='/opt/reestr-test';
   await tx.balance.create({data:{organizationId:org.id,amount:10000000,currency:'KZT'}});
   await tx.tariff.createMany({data:[{code:'inspection_single',name:'Одна инспекция ТС',amount:2500,periodDays:730},{code:'org_monthly',name:'Месячный пакет ИО',amount:45000,periodDays:30}]});
   const data=[];for(const type of ['reducer','control_unit'])for(const name of dictionaries.sharedGboBrands)data.push({type,name});for(const name of dictionaries.cylinderManufacturers)data.push({type:'cylinder_manufacturer',name});await tx.gboEquipmentItem.createMany({data,skipDuplicates:true});
-  await tx.technicalSetting.create({data:{key:'inspectorVideoIdentityEnabled',value:true,updatedBy:admin.id,reason:'Same video verification policy in the isolated sandbox'}});
+  await tx.technicalSetting.create({data:{key:'inspectorVideoIdentityEnabled',value:false,updatedBy:admin.id,reason:'Owner requested temporary video verification pause only in the sandbox'}});
   await tx.auditLog.create({data:{actorId:admin.id,action:'sandbox.initialized',entity:'organization',entityId:org.id,metadata:{productionDataCopied:false,independentDatabase:true}}});
  });
  fs.writeFileSync(delivery,JSON.stringify(envelope),{mode:0o600,flag:'wx'});
