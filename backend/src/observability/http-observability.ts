@@ -196,6 +196,11 @@ export class SafeExceptionFilter implements ExceptionFilter {
     req.clientErrorMessage = message;
     res.status(status).json({
       statusCode: status,
+      ...(status === 409 &&
+      typeof response === "object" && response !== null &&
+      ["DRAFT_IN_USE", "DRAFT_LEASE_REQUIRED"].includes((response as any).code)
+        ? { code: (response as any).code }
+        : {}),
       message,
       requestId: req.requestId ?? randomUUID(),
     });
