@@ -21,7 +21,7 @@ node <<'JS'
 const {PrismaClient}=require('@prisma/client');
 (async()=>{const db=new PrismaClient();try{
 const events=await db.technicalEvent.findMany({where:{createdAt:{gte:new Date('2026-12-08T08:35:00Z')},OR:[{result:{not:'success'}},{severity:'error'}]},orderBy:{createdAt:'desc'},take:500,select:{result:true,severity:true,details:true}});
-const counts={};for(const e of events){const d=e.details||{};const code=String(d.code||d.errorCode||'unspecified').replace(/[^A-Z_]/g,'').slice(0,48)||'unspecified';const status=Number(d.statusCode||d.status)||0;const k=[e.result,e.severity,status,code].join('/');counts[k]=(counts[k]||0)+1;}
+const counts={};for(const e of events){const d=e.details||{};const code=String(d.code||d.errorCode||'unspecified').replace(/[^A-Z_]/g,'').slice(0,48)||'unspecified';const status=Number(d.statusCode||d.status)||0;const message=String(d.message||d.error||'');const reason=['DRAFT_IN_USE','DRAFT_LEASE_REQUIRED','Черновик изменён','Не удалось сохранить','Войдите заново'].find(x=>message.includes(x))||'other';const k=[e.result,e.severity,status,code,reason,Object.keys(d).sort().join(',')].join('/');counts[k]=(counts[k]||0)+1;}
 console.log(JSON.stringify({eventStatusCounts:counts}));
 const drafts=await db.inspectionDraft.findMany({where:{userId:'26cb4109-ca37-4d61-ac46-c47ab1f71b42'},orderBy:{updatedAt:'desc'},take:1,select:{version:true,files:true}});
 console.log(JSON.stringify({latestDraftExists:drafts.length===1,version:drafts[0]?.version,storedFileCount:Object.keys(drafts[0]?.files||{}).length}));
@@ -34,7 +34,9 @@ with open('/var/log/nginx/access.log') as f:
  for line in f:
   if '/inspection-drafts/b5e10647-f203-4ba6-b475-598a11bcc8f5' not in line:continue
   m=re.search(r'"(GET|POST|PUT) [^ ]+ HTTP/[^" ]+" (\d{3})',line)
-  if m:counts[m[1]+'/'+m[2]]+=1
+  if m:
+   suffix='file' if '/files/' in line else ('heartbeat' if '/heartbeat' in line else ('claim' if '/claim' in line else ('release' if '/release' in line else 'fields')))
+   counts[m[1]+'/'+suffix+'/'+m[2]]+=1
 print(json.dumps({'draftHttpStatusCounts':dict(counts)}))
 PYCOUNTS
 REMOTE
