@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+trap 'status=$?; echo "Sandbox setup stopped at line $LINENO (status $status)" >&2; exit "$status"' ERR
 work="${1:?}"; op="${2:?}"; version="${3:?}"
 [[ "$work" =~ ^/tmp/reestr-sandbox.[a-zA-Z0-9]+$ ]]
 [[ "$op" == provision || "$op" == update || "$op" == verify ]]
@@ -15,7 +16,15 @@ if [[ "$op" == verify ]]; then
  exit
 fi
 for command in docker nginx certbot rsync fallocate mkfs.ext4 mount openssl; do command -v "$command" >/dev/null; done
-[[ $(df -PB1 /opt | awk 'NR==2 {print $4}') -gt 6442450944 ]]
+required_free=6442450944
+# An installed sandbox has already reserved its two-GiB data filesystem.
+# Do not require that same allocation a second time when updating its code.
+if [[ -f "$base/data.img" ]] && mountpoint -q "$base/data"; then
+ existing_device=$(findmnt -n -o SOURCE --target "$base/data")
+ if [[ $(losetup --noheadings --output BACK-FILE "$existing_device" | xargs) == "$base/data.img" ]] && [[ $(stat -c %s "$base/data.img") == 2147483648 ]]; then required_free=4294967296; fi
+fi
+available_free=$(df -PB1 /opt | awk 'NR==2 {print $4}')
+if [[ "$available_free" -le "$required_free" ]]; then echo "Insufficient sandbox staging space: available=$available_free required=$required_free" >&2; exit 1; fi
 # The only production write is a verified backup and addition of a new vhost.
 # Existing production files/services and the two full media snapshots are kept.
 APP_DIR=/opt/reestr/app BACKUP_SCOPE=database bash /opt/reestr/app/ops/backup-reestr.sh
