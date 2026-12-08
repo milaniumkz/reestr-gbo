@@ -45,6 +45,9 @@ try{
  await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await until(()=>releases===1);
  const correctionDevice=await device('inspector-a'),fix=await correctionDevice.newPage();await fix.goto(origin+'/');await ready(fix);await fix.getByText('777AAA01',{exact:false}).first().click();await fix.getByRole('textbox',{name:'VIN',exact:true}).waitFor();console.log('PASS another device resumes the error field with its saved return destination');
  await fix.getByRole('textbox',{name:'VIN',exact:true}).click();
+ // Flutter activates its semantics editing handlers on a subsequent frame.
+ await fix.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.split('\n')[0] === 'VIN');
+ await fix.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
  await fix.keyboard.type('VIN12345678901234',{delay:20});
  await fix.keyboard.press('Tab');
  // Use the real focused editing path; changing an unfocused accessibility
