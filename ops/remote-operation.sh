@@ -13,6 +13,10 @@ case "$OPERATION" in
     ;;
   logs)
     ssh "$SERVER" 'bash -se' <<'REMOTE'
+free -m
+df -h /opt
+systemctl is-active reestr-backend reestr-admin reestr-test-backend reestr-test-admin || true
+curl --max-time 5 -s -o /dev/null -w 'Production local health HTTP %{http_code}\n' http://127.0.0.1:3000/api/v1/health || true
 set -a
 source /opt/reestr/app/backend/.env
 set +a
