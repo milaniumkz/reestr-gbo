@@ -12,7 +12,22 @@ case "$OPERATION" in
     ssh "$SERVER" "set -e; echo VERSION; cat '${APP_DIR}/VERSION' 2>/dev/null || true; echo SERVICES; systemctl --no-pager --full status reestr-backend reestr-admin | sed -n '1,80p'; echo HEALTH; curl -fsS http://127.0.0.1:3000/api/v1/health || true"
     ;;
   logs)
-    ssh "$SERVER" "set -e; echo BACKEND; tail -n 120 /var/log/reestr/backend.log 2>/dev/null | sed -E 's/(Authorization: Bearer )[A-Za-z0-9._-]+/\\1[redacted]/g'; echo ADMIN; tail -n 80 /var/log/reestr/admin.log 2>/dev/null"
+    ssh "$SERVER" 'bash -se' <<'REMOTE'
+set -a
+source /opt/reestr/app/backend/.env
+set +a
+cd /opt/reestr/app/backend
+node <<'JS'
+const {PrismaClient}=require('@prisma/client');
+(async()=>{const db=new PrismaClient();try{
+const events=await db.technicalEvent.findMany({where:{actorId:'26cb4109-ca37-4d61-ac46-c47ab1f71b42',createdAt:{gte:new Date('2026-12-08T07:30:00Z')}},orderBy:{createdAt:'desc'},take:500,select:{result:true,severity:true,details:true}});
+const counts={};for(const e of events){const d=e.details||{};const code=String(d.code||d.errorCode||'unspecified').replace(/[^A-Z_]/g,'').slice(0,48)||'unspecified';const status=Number(d.statusCode||d.status)||0;const k=[e.result,e.severity,status,code].join('/');counts[k]=(counts[k]||0)+1;}
+console.log(JSON.stringify({eventStatusCounts:counts}));
+const drafts=await db.inspectionDraft.findMany({where:{userId:'26cb4109-ca37-4d61-ac46-c47ab1f71b42'},orderBy:{updatedAt:'desc'},take:1,select:{version:true,files:true}});
+console.log(JSON.stringify({latestDraftExists:drafts.length===1,version:drafts[0]?.version,storedFileCount:Object.keys(drafts[0]?.files||{}).length}));
+}finally{await db.$disconnect()}})().catch(()=>{console.error('Diagnostic query failed');process.exit(1)});
+JS
+REMOTE
     ;;
   restart)
     ssh "$SERVER" "systemctl restart reestr-backend reestr-admin && systemctl reload nginx && curl -fsS http://127.0.0.1:3000/api/v1/health"
