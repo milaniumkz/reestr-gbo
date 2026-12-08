@@ -77,7 +77,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-deploy
+  group: ${{ github.event.inputs.operation == 'logs' && 'production-readonly-diagnostics' || 'production-deploy' }}
   cancel-in-progress: false
 
 jobs:
