@@ -22,6 +22,7 @@ on:
           - provision-test-manager
           - configure-bank-invoices
           - change-employee-phones
+          - reset-requested-password
           - deploy-services
           - deploy-admin
           - restore-confirmed-inspector
@@ -224,6 +225,7 @@ jobs:
             provision-test-manager) bash ops/provision-test-manager.sh ;;
             configure-bank-invoices) bash ops/configure-bank-invoices.sh ;;
             change-employee-phones) bash ops/change-employee-phones.sh "${{ github.event.inputs.phone_change_mode }}" ;;
+            reset-requested-password) bash ops/reset-requested-password.sh ;;
             restore-confirmed-inspector) bash ops/restore-confirmed-inspector.sh ;;
             diagnose-members) bash ops/diagnose-members.sh ;;
             diagnose-passwords) bash ops/diagnose-passwords.sh ;;
