@@ -80,4 +80,34 @@ void main() {
       DraftRestoreChoice.conflict,
     );
   });
+  test(
+    'same fields do not authorize overwriting an unknown remote original',
+    () {
+      final local = InspectionRecoverySnapshot(
+        fields: {...base, 'remoteVersion': 1},
+        files: {
+          'primary_tech': [1, 2, 3],
+        },
+      );
+      expect(
+        draftRestoreChoice(
+          local,
+          remote(
+            base,
+            files: {
+              'primary_tech': {'checksum': 'another-original'},
+            },
+          ),
+        ),
+        DraftRestoreChoice.conflict,
+      );
+    },
+  );
+  test('partially entered cylinder data is not an empty remote record', () {
+    final local = InspectionRecoverySnapshot(fields: base, files: {});
+    expect(
+      draftRestoreChoice(local, remote({'screen': 17, 'cylinderVolume': '93'})),
+      DraftRestoreChoice.conflict,
+    );
+  });
 }

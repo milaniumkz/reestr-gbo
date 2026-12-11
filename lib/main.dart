@@ -1695,6 +1695,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         final version = (record['version'] as num).toInt();
         final choice = draftRestoreChoice(saved, record);
         if (choice == DraftRestoreChoice.conflict) {
+          await repositories.inspections.releaseDraft(storedId);
           throw StateError(
             'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
           );
