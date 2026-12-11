@@ -246,6 +246,7 @@ describe('Inspection quality control workflow', () => {
       vehicleOwner: {update:jest.fn(async()=>({}))},
       gasCylinder: {findFirst:jest.fn(async()=>null),update:jest.fn(async()=>({}))},
       user: {findUnique:jest.fn(async()=>({id:'existing_user'})),create:jest.fn(async()=>({id:'new_user'}))},
+      storageObject: {findUnique: jest.fn(async () => ({id:'original-storage-id'}))},
       inspectionPhoto: { findMany:jest.fn(async (args?:{where?:{type?:string}})=>args?.where?.type ? state.photos.filter(p=>p.type===args.where!.type) : state.photos), update: jest.fn(async ({where,data}:{where:{id:string};data:Record<string,unknown>})=>Object.assign(state.photos.find(p=>p.id===where.id)!,data)), findFirst: jest.fn(async ({where}:{where:{type:string;checksum:string;cylinderSerial?:string|null}}) => state.photos.find(p=>p.type===where.type && p.checksum===where.checksum && (p.cylinderSerial??null)===(where.cylinderSerial??null)) ?? null), deleteMany: jest.fn(async ({where}:{where:{inspectionId:string;type:string;id?:{not:string}}}) => { const before=state.photos.length; state.photos=state.photos.filter(p=>p.type!==where.type || p.id===where.id?.not); return {count:before-state.photos.length}; }), create: jest.fn(async ({ data }: { data: { type:string; objectKey:string; checksum:string } }) => {
         const photo={id:'certificate-photo',...data}; state.photos.push(photo); return photo;
       }) },
@@ -339,7 +340,9 @@ describe('Inspection quality control workflow', () => {
     const first = await f.service.uploadPhoto('inspection_1','gas_work_record',file,f.user('inspector'));
     const repeated = await f.service.uploadPhoto('inspection_1','gas_work_record',file,f.user('inspector'));
     expect(repeated).toEqual(first);
-    expect(f.prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({action:'inspection.photo.duplicate_ignored'})}));
+    expect(f.storage.putObject).toHaveBeenCalledTimes(1);
+    expect(f.prisma.storageObject.findUnique).toHaveBeenCalledWith({where:{objectKey:first.objectKey},select:{id:true}});
+    expect(f.prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({action:'inspection.photo.duplicate_ignored',metadata:expect.objectContaining({fileId:'original-storage-id',objectKey:first.objectKey})})}));
     expect(f.prisma.inspectionPhoto.create).toHaveBeenCalledTimes(1);
     expect(f.prisma.inspection.update.mock.invocationCallOrder[0]).toBeLessThan(f.prisma.inspectionPhoto.findFirst.mock.invocationCallOrder[0]);
     await f.service.uploadPhoto('inspection_1','gas_work_record',{...file,buffer:Buffer.from('different-report')},f.user('inspector'));
@@ -387,6 +390,7 @@ describe('Inspection quality control workflow', () => {
     ]);
     expect(first).toEqual(second);
     expect(f.prisma.inspectionPhoto.create).toHaveBeenCalledTimes(1);
+    expect(f.storage.putObject).toHaveBeenCalledTimes(1);
   });
   it('blocks submission when the primary or second cylinder shape is absent',async()=>{
     const f=fixture();

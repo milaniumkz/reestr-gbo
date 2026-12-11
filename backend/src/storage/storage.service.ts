@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import {BadRequestException} from '@nestjs/common';
 import {mediaGrant} from './media-security';
 import {requestContext} from '../observability/request-context';
@@ -36,7 +37,7 @@ export class StorageService {
     body: Buffer;
     contentType?: string;
     createdById?: string;
-  }) {
+  }, db: Pick<Prisma.TransactionClient, 'storageObject'> = this.prisma) {
     this.assertKey(input.key);
     const b=input.body;
     input.contentType=b.subarray(0,5).toString()==='%PDF-'?'application/pdf':b.subarray(0,3).equals(Buffer.from([255,216,255]))?'image/jpeg':b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png':b.subarray(0,3).toString()==='GIF'?'image/gif':b.subarray(0,4).toString()==='RIFF'&&b.subarray(8,12).toString()==='WEBP'?'image/webp':'application/octet-stream';
@@ -45,7 +46,7 @@ export class StorageService {
       const objectPath = join(root, this.bucket, input.key);
       await mkdir(dirname(objectPath), { recursive: true });
       await writeFile(objectPath, input.body);
-      return this.recordObject(input);
+      return this.recordObject(input, db);
     }
 
     await this.ensureBucket();
@@ -55,7 +56,7 @@ export class StorageService {
       Body: input.body,
       ContentType: input.contentType,
     }));
-    return this.recordObject(input);
+    return this.recordObject(input, db);
   }
 
   objectUrl(objectKey: string) {
@@ -102,9 +103,9 @@ export class StorageService {
     body: Buffer;
     contentType?: string;
     createdById?: string;
-  }) {
+  }, db: Pick<Prisma.TransactionClient, 'storageObject'>) {
     const result = this.objectUrl(input.key);
-    const recorded=await this.prisma.storageObject.upsert({
+    const recorded=await db.storageObject.upsert({
       where: { objectKey: input.key },
       update: {
         bucket: this.bucket,
