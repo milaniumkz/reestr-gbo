@@ -15,6 +15,20 @@ describe('atomic inspector draft location',()=>{
   const f=fixture();await expect(f.service.saveInspectorDraft(actor,input)).resolves.toMatchObject({id});
   expect(f.resolve).toHaveBeenCalledWith(51.1,71.4);expect(f.db.$transaction).toHaveBeenCalledTimes(1);
  });
+ it('retries rolled-back serializable conflicts without asking the editor to repeat',async()=>{
+  const f=fixture();
+  f.db.$transaction.mockRejectedValueOnce({code:'P2034'}).mockRejectedValueOnce({code:'P2010',meta:{code:'40001'}});
+  await expect(f.service.saveInspectorDraft(actor,input)).resolves.toMatchObject({id});
+  expect(f.db.$transaction).toHaveBeenCalledTimes(3);
+  expect(f.resolve).toHaveBeenCalledTimes(1);
+ });
+ it('does not retry a genuine form validation failure',async()=>{
+  const f=fixture();
+  const {ConflictException}=await import('@nestjs/common');
+  f.db.$transaction.mockRejectedValueOnce(new ConflictException('Черновик на другом устройстве'));
+  await expect(f.service.saveInspectorDraft(actor,input)).rejects.toThrow('Черновик на другом устройстве');
+  expect(f.db.$transaction).toHaveBeenCalledTimes(1);
+ });
  it('rejects an unresolved address before writing even if the client supplied text',async()=>{
   const f=fixture();f.resolve.mockResolvedValue(undefined);
   await expect(f.service.saveInspectorDraft(actor,{...input,address:'Fake address'})).rejects.toThrow('Адрес инспекции не определился');

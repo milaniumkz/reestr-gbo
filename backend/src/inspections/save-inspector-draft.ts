@@ -41,6 +41,10 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
  if(year!=null&&(!Number.isInteger(year)||year<1900||year>2100))throw new BadRequestException('Некорректный год автомобиля');
  if(!Number.isFinite(input.lat)||Math.abs(input.lat)>90||!Number.isFinite(input.lng)||Math.abs(input.lng)>180)throw new BadRequestException('Некорректные координаты инспекции');
  const address=text(input.address,'адрес места инспекции');
+ // SSI can abort independent inspections that touch nearby index pages.
+ // Restart only a transaction PostgreSQL rolled back; each attempt rechecks
+ // the editor lease, version, VIN, cylinder and certificate constraints.
+ for(let attempt=0;;attempt++){
  try {
   return await db.$transaction(async tx=>{
    const member=await tx.organizationMember.findFirst({where:{userId:actor.sub,organizationId:input.organizationId,role:{in:['inspector','inspection_org']},organization:{status:'active',type:'inspection_org'}}});
@@ -102,9 +106,18 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    return saved.id;
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000});
  }catch(e){
-  if((e as {code?:string})?.code==='P2034')throw new ConflictException('Черновик сохраняется параллельно. Повторите сохранение');
+  const dbError=e as {code?:string;meta?:{code?:string}};
+  if(dbError?.code==='P2034'||(dbError?.code==='P2010'&&dbError.meta?.code==='40001')){
+   if(attempt<7){
+    const backoff=Math.min(240,20*(2**attempt));
+    await new Promise<void>(resolve=>setTimeout(resolve,backoff+Math.floor(Math.random()*backoff)));
+    continue;
+   }
+   throw new ConflictException('Черновик сохраняется параллельно. Повторите сохранение');
+  }
   if((e as {code?:string;meta?:{target?:string[]}})?.code==='P2002'&&(e as any).meta?.target?.includes('vin'))throw new ConflictException('Этот VIN уже используется. Обновите черновик');
   if((e as {code?:string;meta?:{target?:string[]}})?.code==='P2002'&&(e as any).meta?.target?.includes('id'))throw new ConflictException('Черновик сохраняется параллельно. Повторите сохранение');
   return certificateNumberConflict(e);
+ }
  }
 }
