@@ -2,7 +2,14 @@ import 'dart:math';
 
 /// Pending form state only. Never contains auth tokens, passwords or identity videos.
 class InspectionRecoverySnapshot {
-  const InspectionRecoverySnapshot({required this.fields, required this.files});
+  const InspectionRecoverySnapshot({
+    required this.fields,
+    required this.files,
+    this.serverSynced = false,
+    this.acknowledgedFields,
+  });
+  final bool serverSynced;
+  final Map<String, dynamic>? acknowledgedFields;
   final Map<String, dynamic> fields;
   final Map<String, List<int>> files;
 }

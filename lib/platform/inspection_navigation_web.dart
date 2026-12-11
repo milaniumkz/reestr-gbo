@@ -5,7 +5,11 @@ import 'dart:html' as html;
 const _key = 'ersi.active-inspection.v1';
 String? activeInspectionDraft(String owner) {
   try {
-    final value = jsonDecode(html.window.sessionStorage[_key] ?? 'null');
+    final value = jsonDecode(
+      html.window.sessionStorage[_key] ??
+          html.window.localStorage['$_key:$owner'] ??
+          'null',
+    );
     if (value is Map &&
         value['owner'] == owner &&
         value['draftId'] is String &&
@@ -20,15 +24,22 @@ String? activeInspectionDraft(String owner) {
 
 void setActiveInspectionDraft(String owner, String id) {
   try {
-    html.window.sessionStorage[_key] = jsonEncode({
-      'owner': owner,
-      'draftId': id,
-    });
+    final value = jsonEncode({'owner': owner, 'draftId': id});
+    html.window.sessionStorage[_key] = value;
+    html.window.localStorage['$_key:$owner'] = value;
   } catch (_) {}
 }
 
 void clearActiveInspectionDraft() {
   try {
+    final value = jsonDecode(html.window.sessionStorage[_key] ?? 'null');
+    if (value is Map && value['owner'] is String) {
+      final durableKey = '$_key:${value['owner']}';
+      if (html.window.localStorage[durableKey] ==
+          html.window.sessionStorage[_key]) {
+        html.window.localStorage.remove(durableKey);
+      }
+    }
     html.window.sessionStorage.remove(_key);
   } catch (_) {}
 }

@@ -6,7 +6,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  const context=await browser.newContext({viewport:{width:393,height:760}});
- const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0;
+ const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0,photoOutageAttempts=0;
  await context.addInitScript(({owner,org})=>{
   for(const[k,v]of Object.entries({accessToken:'synthetic',refreshToken:'synthetic-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));
   localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));
@@ -28,6 +28,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    if(method==='PUT'){const b=req.postDataJSON();assert.equal(b.version,old?.version||0);value={id:key,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:b.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(key,value);}
    else if(type&&method==='GET')return route.fulfill({body:blobs.get(type),contentType:'application/octet-stream'});
    else if(type&&method==='POST'){
+    if(type==='primary_tech'&&photoOutageAttempts++<7)return route.abort('failed');
     const raw=req.postDataBuffer(),boundary=req.headers()['content-type'].match(/boundary=(.*)/)[1],start=raw.indexOf(Buffer.from('filename=')),begin=raw.indexOf(Buffer.from('\r\n\r\n'),start)+4,end=raw.lastIndexOf(Buffer.from('\r\n--'+boundary)),bytes=Buffer.from(raw.subarray(begin,end));
     const version=Number(raw.toString('latin1').match(/name="version"\r\n\r\n(\d+)/)[1]);assert.equal(version,old.version);
     uploads.set(type,(uploads.get(type)||0)+1);blobs.set(type,bytes);
@@ -88,14 +89,17 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
   }
   assert.equal(legacyChecks,0,'the same original must not be sent twice');assert.equal(submissions,0);
   const surfaces=await page.evaluate(()=>window.__previewSurfaces);assert.equal(surfaces.length,3);for(const[w,h]of surfaces)assert(w<=1800&&h<=1800,'full-size original must stay out of CanvasKit');assert.deepEqual(surfaces[2],[1350,1800],'EXIF orientation must be respected in display');
+  assert(photoOutageAttempts>=8,'photo upload must recover after exhausting foreground retries');
+  assert.equal(await page.getByText('НЕ УДАЛОСЬ ВЫПОЛНИТЬ ДЕЙСТВИЕ',{exact:true}).count(),0);
   assert.equal(rows.size,1);assert.equal(rows.get(id).fields.localDraftId,id);
   console.log('PASS 3 x 12MP native camera originals: current step retained, no reload/home navigation, exact original bytes, one upload per photo, bounded display surfaces, same draft');
   await until(()=>rows.get(id).fields.screen===21);
   // Recovery after an explicit browser reload keeps all three accepted originals.
+  await page.evaluate(()=>sessionStorage.removeItem('ersi.active-inspection.v1'));
   await page.reload();await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
   await until(async()=>{const r=await page.evaluate(({owner,id})=>window.ersiInspectionRecovery.read(owner,id),{owner,id});return r&&r.files.length===3});
   await page.waitForFunction(()=>window.ersiWebPushAvailable===true);await page.waitForTimeout(300);
   assert.equal(uploads.size,3);for(const n of uploads.values())assert.equal(n,1);
-  console.log('PASS explicit reload recovers the same draft and accepted originals without duplicate uploads');
+  console.log('PASS browser restoration without the tab pointer recovers the same draft and accepted originals without duplicate uploads');
  }catch(e){console.error('BODY',await page.locator('body').innerText());await page.screenshot({path:'/tmp/camera-native-failure.png'});throw e;}finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

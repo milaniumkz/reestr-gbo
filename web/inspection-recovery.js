@@ -31,7 +31,7 @@
       const store=db.transaction('files').objectStore('files');
       const values=await Promise.all(types.map(type=>get(store,recordKey+'/'+type)));
       const files=values.map((bytes,i)=>{if(!(bytes instanceof Uint8Array)||!bytes.byteLength)throw Error('Incomplete recovery');return {type:types[i],bytes};});
-      return {fields:raw.fields,files};
+      return {fields:raw.fields,files,serverSynced:raw.serverSynced===true,acknowledgedFields:raw.acknowledgedFields||null};
     }),
     save:(owner,fields,files)=>serial(async()=>{
       if(!owner||fields.length>150000||files.length>20||files.some(f=>!f.type||f.bytes.byteLength>12*1024*1024))throw Error('Invalid recovery size');
@@ -43,16 +43,23 @@
         const binary=tx.objectStore('files');
         for(const type of previous?.fileTypes||[])if(!files.some(f=>f.type===type))binary.delete(recordKey+'/'+type);
         for(const file of files)if(versions.get(file.type)!==file.version)binary.put(file.bytes,recordKey+'/'+file.type);
-        tx.objectStore('state').put({version:1,owner,draftId,writer,savedAt:new Date().toISOString(),fields,fileTypes:files.map(f=>f.type)},recordKey);
+        tx.objectStore('state').put({version:1,owner,draftId,writer,serverSynced:false,acknowledgedFields:previous?.acknowledgedFields||null,savedAt:new Date().toISOString(),fields,fileVersions:Object.fromEntries(files.map(f=>[f.type,f.version])),fileTypes:files.map(f=>f.type)},recordKey);
       });
       savedVersions.set(recordKey,new Map(files.map(f=>[f.type,f.version])));
     }),
-    markVersion:(owner,id,version)=>serial(async()=>{
+    markVersion:(owner,id,version,expectedFields,expectedFiles)=>serial(async()=>{
       const db=await open(),recordKey=key(owner,id);
       const raw=await get(db.transaction('state').objectStore('state'),recordKey);
       if(!raw||raw.owner!==owner||raw.writer!==writer)return;
-      const fields=JSON.parse(raw.fields);fields.remoteVersion=version;
-      await write(db,tx=>tx.objectStore('state').put({...raw,fields:JSON.stringify(fields)},recordKey));
+      const fields=JSON.parse(raw.fields);
+      const form=value=>{const result={...JSON.parse(value)};delete result.remoteVersion;return JSON.stringify(result);};
+      // A reply for an older form must not acknowledge edits made in flight.
+      const versions=expectedFiles?JSON.parse(expectedFiles):{};
+      const same=expectedFields!=null&&form(raw.fields)===form(expectedFields)&&
+        (raw.fileTypes||[]).length===Object.keys(versions).length&&
+        (raw.fileTypes||[]).every(type=>raw.fileVersions?.[type]===versions[type]);
+      fields.remoteVersion=Math.max(Number(fields.remoteVersion)||0,version);
+      await write(db,tx=>tx.objectStore('state').put({...raw,serverSynced:same,acknowledgedFields:expectedFields||raw.acknowledgedFields||null,fields:JSON.stringify(fields)},recordKey));
     }),
     clear:(owner,id)=>serial(async()=>{
       const db=await open(),recordKey=key(owner,id),previous=await get(db.transaction('state').objectStore('state'),recordKey);
