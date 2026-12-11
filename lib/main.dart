@@ -1365,6 +1365,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     );
   }
 
+  bool _hasServerDraftCheckpoint(String id, Map<String, dynamic>? fields) {
+    if (_remoteDraftIds.contains(id)) return true;
+    final version = fields?['remoteVersion'];
+    // The organization list is capped. A server-acknowledged local revision
+    // can still be resumed even when newer drafts pushed it out of that list.
+    return version is num &&
+        version > 0 &&
+        fields?['organizationId'] == _currentInspectionOrganization?.id &&
+        RegExp(
+          r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+        ).hasMatch(id);
+  }
+
   Future<void> _resumeSavedDraft(InspectionRecoveryDraft draft) async {
     if (!_canRecover || _openingDraft) return;
     final owner = currentUser!.id;
@@ -1395,7 +1408,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       var localOnly = false;
       try {
-        if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
+        if (kIsWeb && _hasServerDraftCheckpoint(draft.id, local?.fields)) {
           _ensureDraftToken(owner, draft.id);
           final record = await repositories.inspections.claimDraft(draft.id);
           if (!mounted ||
@@ -1404,6 +1417,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             await repositories.inspections.releaseDraft(draft.id);
             return;
           }
+          _remoteDraftIds.add(draft.id);
           _draftAuthors[draft.id] = record["userId"] as String? ?? owner;
           _startDraftLease(owner, draft.id);
           final version = (record['version'] as num).toInt();
@@ -1607,7 +1621,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       try {
         if (kIsWeb &&
             !localOnly &&
-            _remoteDraftIds.contains(storedId) &&
+            _hasServerDraftCheckpoint(storedId, saved.fields) &&
             _activeEditingDraftId != storedId) {
           await _draftReleases[storedId];
           if (!current()) return false;
@@ -1617,6 +1631,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             await repositories.inspections.releaseDraft(storedId);
             return false;
           }
+          _remoteDraftIds.add(storedId);
           _draftAuthors[storedId] = record['userId'] as String? ?? owner;
           _draftFiles[storedId] = Map<String, dynamic>.from(
             record['files'] as Map? ?? {},
@@ -1699,8 +1714,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         final localId = f['localDraftId'] as String?;
         if (localId != null) {
           _releasedDraftIds.remove(localId);
-          if (_remoteDraftIds.contains(localId) ||
-              ((f['remoteVersion'] as num?)?.toInt() ?? 0) > 0) {
+          if (_hasServerDraftCheckpoint(localId, f)) {
             _draftsWaitingForOnlineClaim.add(localId);
           }
         }
