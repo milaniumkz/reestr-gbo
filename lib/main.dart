@@ -541,6 +541,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _remoteDraftQueue = Future.value();
   bool _draftConflict = false;
   final _draftSyncErrors = <String, String>{};
+  final _draftsWaitingForConnection = <String>{};
   bool _openingDraft = false;
   bool _startingInspection = false;
   int _inspectionIntent = 0;
@@ -965,6 +966,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _draftFieldJson.clear();
     _remoteDraftIds.clear();
     _draftsWaitingForOnlineClaim.clear();
+    _draftsWaitingForConnection.clear();
     _fullySyncedDraftIds.clear();
     _draftConflict = false;
     _openingDraft = false;
@@ -1264,6 +1266,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           await _recovery.markVersion(owner, id, version);
           if (_localDraftId == id) _draftConflict = false;
           final previousError = _draftSyncErrors.remove(id);
+          _draftsWaitingForConnection.remove(id);
           if (_localDraftId == id &&
               previousError != null &&
               apiState == previousError) {
@@ -1276,6 +1279,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
       } catch (error) {
         if (mounted && currentUser?.id == owner && _localDraftId == id) {
+          if (isDraftTransportFailure(error)) {
+            _draftsWaitingForConnection.add(id);
+          } else {
+            _draftsWaitingForConnection.remove(id);
+          }
           final message = error is ApiException
               ? (error.statusCode == 409
                     ? (error.code != null
@@ -3621,6 +3629,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         throw StateError('Заполнение инспекции прервано');
       }
       if (_draftConflict || !_fullySyncedDraftIds.contains(privateId)) {
+        if (!_draftConflict &&
+            _draftsWaitingForConnection.contains(privateId)) {
+          throw const ApiException(
+            0,
+            'Нет связи. Данные сохранены на устройстве.',
+          );
+        }
         throw StateError(
           'Сначала сохраните актуальный черновик на сервере. Повторите сохранение.',
         );
@@ -3866,8 +3881,22 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
 
   Future<void> _submitInspection() async {
     if (_inspectionSubmitting || _checkingSelectedFile) return;
+    final ownerAtClick = currentUser?.id;
+    final draftAtClick = _localDraftId;
+    final intentAtClick = _inspectionIntent;
+    final retryInPlace =
+        kIsWeb &&
+        screen == 23 &&
+        !_editingQualityInspection &&
+        draftAtClick != null;
+    bool stillOnTheSameReview() =>
+        mounted &&
+        screen == 23 &&
+        _inspectionIntent == intentAtClick &&
+        currentUser?.id == ownerAtClick &&
+        _localDraftId == draftAtClick;
     setState(() => _inspectionSubmitting = true);
-    try {
+    Future<void> submitOnce() async {
       if (_editingQualityInspection) {
         final id = await _ensureInspectionDraft();
         await _uploadPendingInspectionFiles(id);
@@ -3940,6 +3969,29 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
       if (!mounted || currentUser?.id != owner) return;
       await _finishQualitySubmission(owner, privateId);
+    }
+
+    try {
+      const waits = [1, 2, 4, 8, 12];
+      for (var attempt = 0; ; attempt++) {
+        try {
+          await submitOnce();
+          break;
+        } catch (error) {
+          if (!retryInPlace ||
+              !isDraftTransportFailure(error) ||
+              attempt >= waits.length) {
+            rethrow;
+          }
+          if (!stillOnTheSameReview()) return;
+          setState(
+            () => apiState =
+                'Ждём связи. Данные сохранены, отправка продолжится в этом окне.',
+          );
+          await Future<void>.delayed(Duration(seconds: waits[attempt]));
+          if (!stillOnTheSameReview()) return;
+        }
+      }
     } catch (error) {
       final message = error is StateError
           ? error.message
