@@ -1,0 +1,178 @@
+name: Verify one synthetic draft in the existing isolated server
+on:
+  push:
+    branches: [qa/isolated-server-check-20261211]
+    paths: [.github/workflows/smoke-existing-isolated-draft.yml]
+permissions:
+  contents: read
+concurrency:
+  group: isolated-inspection-server-read-only
+  cancel-in-progress: false
+jobs:
+  inspect-test-only:
+    if: github.repository == 'milaniumkz/reestr-gbo' && github.ref == 'refs/heads/qa/isolated-server-check-20261211'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Verify the actual test database, then run one scoped draft smoke
+        shell: bash
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER_SSH: ${{ secrets.DEPLOY_USER }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(date -u +%Y%m%d%H%M%S) -lt 20261212111112 ]]
+          test -n "$HOST"; test -n "$KEY"; test -n "$KNOWN_HOSTS"
+          creds="$(mktemp -d)"
+          trap 'rm -f -- "$creds/id" "$creds/known_hosts"; rmdir "$creds"' EXIT
+          printf '%s\n' "$KEY" > "$creds/id"
+          printf '%s\n' "$KNOWN_HOSTS" > "$creds/known_hosts"
+          unset KEY KNOWN_HOSTS
+          python3 -c 'import socket,sys; assert {t[4][0] for t in socket.getaddrinfo(sys.argv[1],22,family=socket.AF_INET)} == {"89.207.255.42"}' "$HOST"
+          ssh -i "$creds/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$creds/known_hosts" -o ConnectTimeout=12 -o ClearAllForwardings=yes -o ForwardAgent=no \
+            "${USER_SSH:-root}@$HOST" 'if [ "$(id -u)" = 0 ]; then exec /bin/bash -se; else exec sudo -n /bin/bash -se; fi' <<'REMOTE_STAGE_CHECK'
+          set -euo pipefail
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          [[ $(date -u +%Y%m%d%H%M%S) -lt 20261212111112 ]]
+          [[ "$(systemctl show reestr-test-backend -p ActiveState --value)" == active ]]
+          [[ "$(systemctl show reestr-test-backend -p User --value)" == reestr-test ]]
+          [[ "$(systemctl show reestr-test-backend -p WorkingDirectory --value)" == /opt/reestr-test/app/backend ]]
+          pid="$(systemctl show reestr-test-backend -p MainPID --value)"
+          [[ "$pid" =~ ^[1-9][0-9]+$ ]]
+          curl -fsS --max-time 6 http://127.0.0.1:3102/api/v1/health | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("ok") is True and v.get("environment")=="sandbox"'
+          docker inspect --type container -f '{{json .NetworkSettings.Ports}}' reestr-test-postgres | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p=={"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"55432"}]}'
+          python3 - "$pid" <<'PYTHON'
+          import os, pathlib, pwd, subprocess, sys
+          from urllib.parse import urlsplit
+          base=pathlib.Path('/opt/reestr-test')
+          account=pwd.getpwnam('reestr-test')
+          proc=pathlib.Path('/proc')/sys.argv[1]
+          assert (proc/'cwd').resolve()==base/'app/backend'
+          status=(proc/'status').read_text().splitlines()
+          assert next(line for line in status if line.startswith('Uid:')).split()[1:]==[str(account.pw_uid)]*4
+          expected={b'APP_ENVIRONMENT':b'sandbox',b'HOST':b'127.0.0.1',b'PORT':b'3102',
+                    b'STORAGE_DRIVER':b'local',b'LOCAL_STORAGE_PATH':b'/opt/reestr-test/data/storage',
+                    b'S3_BUCKET':b'reestr-test'}
+          wanted=set(expected)|{b'DATABASE_URL',b'REDIS_URL'}
+          env={}
+          runtime={}
+          for pair in (proc/'environ').read_bytes().split(b'\0'):
+              key,sep,value=pair.partition(b'=')
+              if sep:
+                  runtime[key]=value
+                  if key in wanted:
+                      env[key]=value
+          assert all(env[k]==v for k,v in expected.items())
+          db=urlsplit(env[b'DATABASE_URL'].decode('utf-8'))
+          assert (db.scheme,db.hostname,db.port,db.path,db.username,db.query,db.fragment)==('postgresql','127.0.0.1',55432,'/reestr_test','reestr_test','','')
+          cache=urlsplit(env[b'REDIS_URL'].decode('utf-8'))
+          assert (cache.scheme,cache.hostname,cache.port,cache.path)==('redis','127.0.0.1',6381,'/0')
+          def drop():
+              os.setgroups([])
+              os.setgid(account.pw_gid)
+              os.setuid(account.pw_uid)
+          script="""          const {PrismaClient}=require('@prisma/client');
+          const db=new PrismaClient();
+          async function main() {
+            try {
+              const proof=await db.$transaction(async tx=>{
+                await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+                return tx.$queryRawUnsafe("SELECT current_database() AS name, current_user AS user, current_setting('transaction_read_only') AS readonly");
+              },{timeout:5000});
+              if(proof.length!==1 || proof[0].name!=='reestr_test' || proof[0].user!=='reestr_test' || proof[0].readonly!=='on') process.exitCode=1;
+              else console.log('Verified actual test database binding in a read-only transaction');
+            } catch { process.exitCode=1; }
+            finally { await db.$disconnect(); }
+          }
+          main();
+          """
+          result=subprocess.run(['/usr/bin/node','-'],input=script,text=True,timeout=20,
+               cwd=base/'app/backend', env={'PATH':'/usr/bin:/bin','DATABASE_URL':env[b'DATABASE_URL'].decode('utf-8')},
+               preexec_fn=drop,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+          assert result.returncode==0 and result.stdout.strip()=='Verified actual test database binding in a read-only transaction'
+          print(result.stdout.strip())
+          print('Verified separate sandbox process, test cache and local test storage; no data modified before the guard.')
+          smoke=r"""
+          'use strict';
+          const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
+          const {PrismaClient}=require(require.resolve('@prisma/client',{paths:[process.cwd()]}));
+          const bcrypt=require(require.resolve('bcryptjs',{paths:[process.cwd()]}));
+          const sharp=require(require.resolve('sharp',{paths:[process.cwd()]}));
+          assert.equal(process.env.APP_ENVIRONMENT,'sandbox');
+          require(path.join(process.cwd(),'dist/src/common/sandbox-environment')).assertSandboxConfiguration(process.env);
+          const db=new PrismaClient(),origin='https://test.89-207-255-42.sslip.io',uid=[],sessions=[],draftId=crypto.randomUUID();let fileKey;
+          async function api(route,{token,editor,body,method='GET',status}={}){
+           assert(route.startsWith('/api/v1/'));
+           const headers={};if(token)headers.Authorization='Bearer '+token;if(editor)headers['X-Draft-Editor']=editor;
+           if(body&&!(body instanceof FormData))headers['Content-Type']='application/json';
+           const r=await fetch(origin+route,{method,headers,body:body instanceof FormData?body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(35000)});
+           const expected=status??(method==='POST'?201:200);
+           assert.equal(r.status,expected,'Unexpected status for '+route);
+           if(expected>=400)return r.json();
+           if(r.headers.get('content-type')?.includes('application/octet-stream'))return Buffer.from(await r.arrayBuffer());
+           return r.json();
+          }
+          (async()=>{
+           const [{name}]=await db.$queryRaw`SELECT current_database() AS name`;assert.equal(name,'reestr_test');
+           assert.equal((await api('/api/v1/health')).environment,'sandbox');
+           const page=await fetch(origin);assert.match(await page.text(),/ersi-sandbox-banner/);assert.equal(page.headers.get('x-ersi-environment'),'sandbox');
+           const adminPage=await fetch(origin+'/admin/');assert.equal(adminPage.status,200);assert.match(await adminPage.text(),/ersi-sandbox-banner/);
+           const release=await fetch(origin+'/release.json',{redirect:'error',signal:AbortSignal.timeout(10000)});
+           assert.equal(release.status,200);
+           assert.equal(release.headers.get('x-ersi-environment'),'sandbox');
+           assert.equal((await release.json()).version,'5a2fc476244249e998ad3db703813f6d091357e5');
+           const org=await db.organization.findUniqueOrThrow({where:{bin:'990000000001'}});
+           const videoRequired=(await db.technicalSetting.findUniqueOrThrow({where:{key:'inspectorVideoIdentityEnabled'}})).value===true;
+           assert.equal(videoRequired,false,'Only ordinary staged sign-in without video is permitted for the synthetic test');
+           const password=crypto.randomBytes(24).toString('base64url'),hash=await bcrypt.hash(password,12),actors=[];
+           for(let n=0;n<2;n++){
+            const user=await db.user.create({data:{fullName:'Автотест изолированного контура',phone:'+770'+String(crypto.randomInt(10000000,99999999)),passwordHash:hash,mustChangePassword:false,roles:{create:[{role:'inspection_org'}]},memberships:{create:[{organizationId:org.id,role:'inspector'}]}}});uid.push(user.id);
+            const login=await api('/api/v1/auth/login',{method:'POST',status:201,body:{phone:user.phone,password,role:'inspection_org',bin:org.bin,deviceName:'isolated sandbox verification'}});
+            const payload=JSON.parse(Buffer.from(login.accessToken.split('.')[1],'base64url'));
+            actors.push({user,token:login.accessToken,editor:crypto.randomUUID(),sid:payload.sid});sessions.push(login.accessToken);
+           }
+           const [a,b]=actors;
+           const before=await api('/api/v1/auth/identity/status',{token:a.token});assert.equal(before.required,videoRequired);assert.equal(before.verified,!videoRequired);
+           await api('/api/v1/inspection-drafts',{token:a.token,status:videoRequired?403:200});
+           let record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:a.token,editor:a.editor,body:{organizationId:org.id,version:0,fields:{localDraftId:draftId,organizationId:org.id,screen:15,inspectionCertificateNumber:'SMOKE-'+draftId,ownerName:'Проверка сохранения',ownerKind:'individual'}}});
+           const pixels=crypto.randomBytes(800*600*3),original=await sharp(pixels,{raw:{width:800,height:600,channels:3}}).jpeg({quality:92}).toBuffer();
+           const form=new FormData();form.append('version',String(record.version));form.append('file',new Blob([original],{type:'image/jpeg'}),'sandbox-original.jpg');
+           record=await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{method:'POST',token:a.token,editor:a.editor,body:form});
+           fileKey=record.files.primary_cylinder.objectKey;
+           assert.equal(record.files.primary_cylinder.checksum,crypto.createHash('sha256').update(original).digest('hex'));
+           assert.deepEqual(await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{token:a.token}),original);
+           assert.deepEqual(fs.readFileSync(path.join(process.env.LOCAL_STORAGE_PATH,process.env.S3_BUCKET,fileKey)),original);
+           const busy=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:b.token,editor:b.editor,body:{},status:409});assert.equal(busy.code,'DRAFT_IN_USE');
+           await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:a.token,editor:a.editor,body:{}});
+           record=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:b.token,editor:b.editor,body:{}});
+           assert.equal(record.id,draftId);assert.equal(record.userId,a.user.id);
+           record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:b.token,editor:b.editor,body:{organizationId:org.id,version:record.version,fields:{...record.fields,ownerAddress:'Сохраняется коллегой',screen:16}}});
+           assert.equal(record.fields.ownerName,'Проверка сохранения');assert.equal(record.fields.ownerAddress,'Сохраняется коллегой');
+           assert.deepEqual(await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{token:b.token}),original);
+           await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:b.token,editor:b.editor,body:{}});
+           await api('/api/v1/inspection-drafts/'+draftId,{method:'DELETE',token:a.token,editor:a.editor});
+           assert.equal(await db.inspection.count({where:{id:draftId}}),0);
+           assert.equal(await db.inspectionDraft.count({where:{id:draftId}}),0);
+            console.log('PASS: draft created, original JPEG matched, concurrent lock refused, second synthetic inspector resumed and saved the same draft, test draft removed.');
+          })().catch(error=>{ if (String(error.message||'').startsWith('Only ordinary staged sign-in')) console.error('Stage requires a different test sign-in; no records created.'); else console.error('Scoped draft smoke did not complete.'); process.exitCode=1; }).finally(async()=>{
+           for(const token of sessions){try{await api('/api/v1/auth/logout',{method:'POST',token,body:{},status:201});}catch{}}
+           if(uid.length){await db.inspectionDraft.deleteMany({where:{id:draftId,userId:{in:uid}}});await db.storageObject.deleteMany({where:{createdById:{in:uid}}});await db.auditLog.updateMany({where:{actorId:{in:uid}},data:{actorId:null}});await db.user.deleteMany({where:{id:{in:uid},fullName:'Автотест изолированного контура'}});
+            for(const id of uid){assert.match(id,/^[a-f0-9-]{36}$/);fs.rmSync(path.join(process.env.LOCAL_STORAGE_PATH,process.env.S3_BUCKET,'inspection-drafts',id),{recursive:true,force:true});}
+           }
+           await db.$disconnect();
+          });
+          """
+          limited={k.decode():v.decode() for k,v in runtime.items() if k.decode(errors='ignore').isupper() and k not in {b'LD_PRELOAD',b'LD_LIBRARY_PATH',b'NODE_OPTIONS',b'NODE_PATH'}}
+          limited['PATH']='/usr/bin:/bin'
+          limited['HOME']='/nonexistent'
+          witness=subprocess.run(['/usr/bin/node','-'],input=smoke,text=True,timeout=140,
+               cwd=base/'app/backend',env=limited,preexec_fn=drop,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+          assert witness.returncode==0 and witness.stdout.strip().startswith('PASS: draft created, original JPEG matched,')
+          print(witness.stdout.strip())
+          PYTHON
+          REMOTE_STAGE_CHECK
