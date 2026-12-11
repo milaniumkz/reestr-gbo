@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mode="${1:-inspect}"; expected="${2:-0}"
+[[ "$mode" == inspect || "$mode" == release ]]
+[[ "$expected" =~ ^[0-9]+$ ]]
+ssh "${DEPLOY_USER:-root}@${DEPLOY_HOST:?}" bash -s -- "$mode" "$expected" <<'REMOTE'
+set -euo pipefail
+mode="$1"; expected="$2"
+if [[ "$mode" == release ]]; then APP_DIR=/opt/reestr/app BACKUP_SCOPE=database bash /opt/reestr/app/ops/backup-reestr.sh; fi
+set -a
+source /opt/reestr/app/backend/.env
+set +a
+cd /opt/reestr/app/backend
+node - "$mode" "$expected" <<'JS'
+const {PrismaClient}=require('@prisma/client'),{createHash}=require('node:crypto');
+const db=new PrismaClient(),mode=process.argv[2],expected=Number(process.argv[3]);
+const organizationId='716c5c26-dfe4-4dce-b9f8-32ce3cf8d85f';
+const digest=row=>createHash('sha256').update(JSON.stringify({fields:row.fields,files:row.files,version:row.version})).digest('hex');
+const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')};
+(async()=>{
+ check(process.env.APP_ENVIRONMENT!=='sandbox');
+ const rows=await db.inspectionDraft.findMany({where:{organizationId,fields:{path:['inspectionCertificateNumber'],equals:'11240'}},include:{editLease:{include:{session:{select:{revokedAt:true,expiresAt:true}},editor:{select:{isBlocked:true,mustChangePassword:true}}}}}});
+ console.log(JSON.stringify({matchingDrafts:rows.length}));
+ for(const row of rows){
+  const lease=row.editLease,linked=await db.inspection.findUnique({where:{id:row.fields.draftInspectionId||row.id},select:{id:true,status:true}});
+  console.log(JSON.stringify({draftId:row.id,version:row.version,updatedAt:row.updatedAt,step:row.fields.screen,fileCount:Object.keys(row.files).length,linked,lease:lease?{editorId:lease.userId,sessionId:lease.sessionId,expiresAt:lease.expiresAt,sessionRevoked:!!lease.session.revokedAt,sessionExpiresAt:lease.session.expiresAt,editorBlocked:lease.editor.isBlocked,editorMustChangePassword:lease.editor.mustChangePassword}:null}));
+  if(lease){const events=await db.technicalEvent.findMany({where:{sessionId:lease.sessionId,createdAt:{gte:new Date(Date.now()-30*60*1000)}},orderBy:{createdAt:'desc'},take:100,select:{createdAt:true,action:true,result:true,appVersion:true,details:true}});const counts={};for(const e of events){const d=e.details||{},key=[d.route||e.action,d.statusCode||0,e.appVersion||'unknown'].join('/');counts[key]=(counts[key]||0)+1;}console.log(JSON.stringify({recentRequestCounts:counts,latestRequestAt:events[0]?.createdAt}));}
+ }
+ if(mode==='release'){
+  check(rows.length===1&&Number.isSafeInteger(expected)&&expected>0);
+  const id=rows[0].id;
+  const result=await db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
+   const before=await tx.inspectionDraft.findUniqueOrThrow({where:{id},include:{editLease:true}});
+   check(before.organizationId===organizationId&&before.fields.inspectionCertificateNumber==='11240'&&before.version===expected);
+   const linked=await tx.inspection.findUnique({where:{id:before.fields.draftInspectionId||id},select:{status:true}});
+   check(!linked||!['submitted','quality_approved','approved'].includes(linked.status));
+   const removed=await tx.inspectionDraftLease.deleteMany({where:{draftId:id}});
+   const after=await tx.inspectionDraft.findUniqueOrThrow({where:{id}});check(digest(after)===digest(before));
+   await tx.auditLog.create({data:{action:'support.inspection_draft.unlock',entity:'inspection_draft',entityId:id,metadata:{source:'owner-requested-inaccessible-draft',organizationId,version:expected,previousEditorId:before.editLease?.userId,filesPreserved:true,fieldsPreserved:true}}});
+   return {draftUnlocked:removed.count===1,draftDataPreserved:true,version:after.version,fileCount:Object.keys(after.files).length};
+  });console.log(JSON.stringify(result));
+ }
+})().catch(()=>{console.error('Scoped draft operation failed; no draft contents changed');process.exitCode=1}).finally(()=>db.$disconnect());
+JS
+REMOTE

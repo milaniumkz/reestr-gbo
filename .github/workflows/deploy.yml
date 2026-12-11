@@ -7,6 +7,15 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
+      draft_repair_mode:
+        description: Scoped draft lock inspection or release
+        type: choice
+        default: inspect
+        options: [inspect, release]
+      draft_repair_version:
+        description: Expected draft version for a safe release
+        type: string
+        required: false
       ref:
         description: Git ref to deploy
         required: false
@@ -22,6 +31,7 @@ on:
           - provision-test-manager
           - configure-bank-invoices
           - change-employee-phones
+          - repair-requested-draft
           - deploy-services
           - deploy-admin
           - restore-confirmed-inspector
@@ -224,6 +234,7 @@ jobs:
             provision-test-manager) bash ops/provision-test-manager.sh ;;
             configure-bank-invoices) bash ops/configure-bank-invoices.sh ;;
             change-employee-phones) bash ops/change-employee-phones.sh "${{ github.event.inputs.phone_change_mode }}" ;;
+            repair-requested-draft) bash ops/repair-requested-draft.sh "${{ github.event.inputs.draft_repair_mode }}" "${{ github.event.inputs.draft_repair_version }}" ;;
             restore-confirmed-inspector) bash ops/restore-confirmed-inspector.sh ;;
             diagnose-members) bash ops/diagnose-members.sh ;;
             diagnose-passwords) bash ops/diagnose-passwords.sh ;;
