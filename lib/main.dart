@@ -2379,6 +2379,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
+  String _inspectionStatusUpdateError(Object error) =>
+      isDraftTransportFailure(error)
+      ? 'Не удалось подтвердить новый этап. Проверьте состояние инспекции после восстановления связи.'
+      : _apiErrorText(error.toString());
+
   Future<void> _confirmQuality() async {
     final inspection = selectedInspection;
     if (inspection == null || !qualityConfirmed || qualityBusy) return;
@@ -2403,7 +2408,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       unawaited(_loadMyInspections(silent: true));
     } catch (error) {
       if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
-        setState(() => apiState = _apiErrorText(error.toString()));
+        setState(() => apiState = _inspectionStatusUpdateError(error));
       }
     } finally {
       if (mounted) setState(() => qualityBusy = false);
@@ -4248,7 +4253,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       unawaited(_loadMyInspections(silent: true));
     } catch (error) {
       if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
-        setState(() => apiState = _apiErrorText(error.toString()));
+        setState(() => apiState = _inspectionStatusUpdateError(error));
       }
     } finally {
       if (mounted) setState(() => qualityBusy = false);
@@ -4289,7 +4294,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       unawaited(_loadMyInspections(silent: true));
     } catch (error) {
       if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
-        setState(() => apiState = _apiErrorText(error.toString()));
+        setState(() => apiState = _inspectionStatusUpdateError(error));
       }
     } finally {
       if (mounted) setState(() => qualityBusy = false);

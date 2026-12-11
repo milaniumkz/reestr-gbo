@@ -46,6 +46,34 @@ void main() {
   }
 
   test(
+    'a second status read recovers a temporarily unavailable confirmation',
+    () async {
+      final calls = <String>[];
+      final api = ApiClient(
+        baseUrl: 'https://example.test',
+        httpClient: MockClient((req) async {
+          calls.add(req.method);
+          if (calls.length <= 2) {
+            throw http.ClientException('offline');
+          }
+          return http.Response(
+            jsonEncode({'id': 'qa', 'status': 'quality_approved'}),
+            200,
+          );
+        }),
+      );
+      final result = await InspectionRepository(api)
+          .confirmInspectionTransition(
+            'qa',
+            action: 'quality_approved',
+            expected: const {'quality_approved'},
+          );
+      expect(result.status, 'quality_approved');
+      expect(calls, ['PATCH', 'GET', 'GET']);
+    },
+  );
+
+  test(
     'a status alone does not prove that the certificate was issued',
     () async {
       final calls = <String>[];
