@@ -756,6 +756,41 @@ class InspectionRepository {
     );
   }
 
+  /// Quality and management screens use the actual result without reloading
+  /// the whole queue. If the response was interrupted, confirm by inspection ID.
+  Future<InspectionSummary> confirmInspectionTransition(
+    String id, {
+    required String action,
+    required Set<String> expected,
+    bool? confirmed,
+    bool requireIssuedCertificate = false,
+  }) async {
+    bool matches(InspectionSummary item) =>
+        item.id == id &&
+        expected.contains(item.status) &&
+        (!requireIssuedCertificate || item.certificateIssuedAt.isNotEmpty);
+    try {
+      final result = await setStatus(
+        id,
+        action,
+        confirmed: confirmed,
+      ).timeout(const Duration(seconds: 35));
+      if (matches(result)) return result;
+    } catch (error, stack) {
+      try {
+        final record = await detail(id).timeout(const Duration(seconds: 15));
+        if (matches(record)) return record;
+      } catch (_) {}
+      Error.throwWithStackTrace(error, stack);
+    }
+    final record = await detail(id).timeout(const Duration(seconds: 15));
+    if (matches(record)) return record;
+    throw const ApiException(
+      409,
+      'Сервер не подтвердил новый этап инспекции. Обновите данные и повторите действие.',
+    );
+  }
+
   Future<void> claimQualityReview(String id) async {
     await _api.postJson('/inspections/$id/quality-review/claim', {});
   }

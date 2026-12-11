@@ -1191,9 +1191,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           if (claim['version'] != version) {
             // Do not overwrite a newer shared checkpoint after editing offline.
             // The local snapshot remains available on this device.
-            if (_localDraftId == id && screen >= 15 && screen <= 23) {
-              _startDraftLease(owner, id);
-            }
+            try {
+              await repositories.inspections.releaseDraft(id);
+            } catch (_) {}
             throw const ApiException(409, draftSyncConflictMessage);
           }
           _draftAuthors[id] = claim['userId'] as String? ?? owner;
@@ -2382,24 +2382,29 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _confirmQuality() async {
     final inspection = selectedInspection;
     if (inspection == null || !qualityConfirmed || qualityBusy) return;
-    setState(() => qualityBusy = true);
+    setState(() {
+      qualityBusy = true;
+      apiState = 'Передаём инспекцию руководителю…';
+    });
     try {
-      await repositories.inspections.setStatus(
+      final detail = await repositories.inspections.confirmInspectionTransition(
         inspection.id,
-        'quality_approved',
+        action: 'quality_approved',
+        expected: const {'quality_approved', 'approved'},
         confirmed: true,
       );
-      final detail = await repositories.inspections.detail(inspection.id);
-      await _loadMyInspections();
-      if (mounted) {
+      if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
         setState(() {
           selectedInspection = detail;
           qualityConfirmed = false;
           apiState = 'Инспекция передана руководителю на утверждение';
         });
       }
+      unawaited(_loadMyInspections(silent: true));
     } catch (error) {
-      if (mounted) setState(() => apiState = _apiErrorText(error.toString()));
+      if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
+        setState(() => apiState = _apiErrorText(error.toString()));
+      }
     } finally {
       if (mounted) setState(() => qualityBusy = false);
     }
@@ -4218,24 +4223,42 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _approveInspectionToRegistry(
     InspectionSummary inspection,
   ) async {
+    if (qualityBusy) return;
     if (!_isInspectionManager) {
       setState(() => apiState = 'Только руководитель ИО отправляет в реестр');
       return;
     }
+    setState(() {
+      qualityBusy = true;
+      apiState = 'Отправляем свидетельство в реестр…';
+    });
     try {
-      await repositories.inspections.setStatus(inspection.id, 'approved');
-      await _loadMyInspections();
-      if (!mounted) return;
-      setState(() => apiState = 'Свидетельство отправлено в реестр');
+      final detail = await repositories.inspections.confirmInspectionTransition(
+        inspection.id,
+        action: 'approved',
+        expected: const {'approved'},
+        requireIssuedCertificate: true,
+      );
+      if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
+        setState(() {
+          selectedInspection = detail;
+          apiState = 'Свидетельство отправлено в реестр';
+        });
+      }
+      unawaited(_loadMyInspections(silent: true));
     } catch (error) {
-      if (!mounted) return;
-      setState(() => apiState = _apiErrorText(error.toString()));
+      if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
+        setState(() => apiState = _apiErrorText(error.toString()));
+      }
+    } finally {
+      if (mounted) setState(() => qualityBusy = false);
     }
   }
 
   Future<void> _returnInspectionForCorrection(
     InspectionSummary inspection,
   ) async {
+    if (qualityBusy) return;
     if (!_isInspectionManager && !_isQualityControl) {
       setState(
         () => apiState =
@@ -4243,18 +4266,33 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
       return;
     }
+    final managerReturn = inspection.status == 'quality_approved';
+    setState(() {
+      qualityBusy = true;
+      apiState = 'Возвращаем инспекцию на исправление…';
+    });
     try {
-      await repositories.inspections.setStatus(inspection.id, 'rejected');
-      await _loadMyInspections();
-      if (!mounted) return;
-      setState(
-        () => apiState = inspection.status == 'quality_approved'
-            ? 'Инспекция возвращена в контроль качества на исправление'
-            : 'Инспекция отправлена инспектору на исправление',
+      final detail = await repositories.inspections.confirmInspectionTransition(
+        inspection.id,
+        action: 'rejected',
+        expected: {managerReturn ? 'submitted' : 'rejected'},
       );
-      go(14);
+      if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
+        setState(() {
+          selectedInspection = detail;
+          qualityConfirmed = false;
+          apiState = managerReturn
+              ? 'Инспекция возвращена в контроль качества на исправление'
+              : 'Инспекция отправлена инспектору на исправление';
+        });
+      }
+      unawaited(_loadMyInspections(silent: true));
     } catch (error) {
-      if (mounted) setState(() => apiState = _apiErrorText(error.toString()));
+      if (mounted && screen == 40 && selectedInspection?.id == inspection.id) {
+        setState(() => apiState = _apiErrorText(error.toString()));
+      }
+    } finally {
+      if (mounted) setState(() => qualityBusy = false);
     }
   }
 
@@ -7626,7 +7664,7 @@ class _InspectionDetailScreen extends StatelessWidget {
               _PrimaryButton(
                 text: 'Утвердить и отправить в реестр',
                 icon: Icons.verified_rounded,
-                onTap: onApprove!,
+                onTap: qualityBusy ? null : onApprove!,
               ),
             ],
             if (canQualityReview && onReleaseQuality != null)
@@ -7650,7 +7688,7 @@ class _InspectionDetailScreen extends StatelessWidget {
                     ? 'Вернуть в контроль качества'
                     : 'Вернуть инспектору на исправление',
                 icon: Icons.assignment_return_rounded,
-                onTap: onReturnForCorrection!,
+                onTap: qualityBusy ? null : onReturnForCorrection!,
               ),
             ],
             const SizedBox(height: 16),
