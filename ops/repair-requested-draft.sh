@@ -22,9 +22,11 @@ const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')}
  console.log(JSON.stringify({publicApiSessionInThisDatabase:!!await db.session.findUnique({where:{id:'e7b89333-575e-4197-b8dd-05300bf09c24'},select:{id:true}})}));
  const normalize=v=>String(v||'').replace(/[^0-9]/g,'').replace(/^0+/,'');
  if(mode==='inspect'){
- const actors=await db.user.findMany({where:{phone:{in:['+77003985422','+77003985411']}},select:{id:true}});
- const events=await db.technicalEvent.findMany({where:{actorId:{in:['1180dfc7-0257-4ebb-ae4b-5deebbfd34c4']},createdAt:{gte:new Date('2026-12-11T10:45:00Z'),lte:new Date('2026-12-11T10:55:00Z')},OR:[{action:{contains:'draft'}},{details:{path:['route'],string_contains:'inspection-drafts'}}]},orderBy:{createdAt:'desc'},take:100,select:{createdAt:true,action:true,objectId:true,appVersion:true,details:true}});
- console.log(JSON.stringify({draftRequests:events.map(e=>({at:e.createdAt,draftId:e.objectId,action:e.action,appVersion:e.appVersion,status:e.details?.statusCode,code:e.details?.code,message:typeof e.details?.message==='string'?e.details.message.slice(0,250):null}))}));
+ const rows=await db.inspectionDraft.findMany({where:{organizationId},include:{editLease:true}});
+ const target=rows.filter(r=>normalize(r.fields.inspectionCertificateNumber)==='11250'||String(r.fields.vehiclePlate||'').toUpperCase()==='979AQ03');
+ console.log(JSON.stringify({targetDrafts:target.map(r=>({id:r.id,creatorId:r.userId,version:r.version,step:r.fields.screen,number:r.fields.inspectionCertificateNumber,plate:r.fields.vehiclePlate,fileTypes:Object.keys(r.files),updatedAt:r.updatedAt,lease:r.editLease?{userId:r.editLease.userId,expiresAt:r.editLease.expiresAt}:null}))}));
+ const events=await db.technicalEvent.findMany({where:{createdAt:{gte:new Date('2026-12-11T11:40:00Z')},OR:[{objectId:{in:target.map(r=>r.id)}},{details:{path:['route'],string_contains:'inspection-drafts'}}]},orderBy:{createdAt:'desc'},take:150,select:{createdAt:true,action:true,actorId:true,objectId:true,appVersion:true,details:true}});
+ console.log(JSON.stringify({recentDraftRequests:events.filter(e=>e.objectId||Number(e.details?.statusCode)>=400).map(e=>({at:e.createdAt,actorId:e.actorId,draftId:e.objectId,action:e.action,appVersion:e.appVersion,status:e.details?.statusCode,code:e.details?.code,message:typeof e.details?.message==='string'?e.details.message.slice(0,200):null}))}));
  }
 
  const candidates=await db.inspectionDraft.findMany({where:{},include:{editLease:{include:{session:{select:{revokedAt:true,expiresAt:true}},editor:{select:{isBlocked:true,mustChangePassword:true}}}}}});
