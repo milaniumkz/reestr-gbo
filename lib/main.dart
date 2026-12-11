@@ -3778,13 +3778,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
-  void _leaveSavedInspection(String message, {String? submittedDraftId}) {
+  void _leaveSavedInspection(
+    String message, {
+    String? submittedDraftId,
+    InspectionSummary? submittedInspection,
+  }) {
     _remoteDraftTimer?.cancel();
     _recoveryTimer?.cancel();
     final restoring = _restoringRecovery;
     _restoringRecovery = true;
     try {
-      go(14);
+      if (submittedInspection != null) selectedInspection = submittedInspection;
+      go(submittedInspection == null ? 14 : 40);
       setState(() {
         _localDraftId = null;
         _lastDraftStep = 15;
@@ -3852,7 +3857,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _finishQualitySubmission(String owner, String? id) async {
+  Future<void> _finishQualitySubmission(
+    String owner,
+    String? id,
+    InspectionSummary submitted,
+  ) async {
     if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
     _recoveryCompleted = true;
     if (id != null) _finishedDraftIds.add(id);
@@ -3868,15 +3877,14 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         await _recovery.clear(owner);
       }
     } catch (_) {}
-    try {
-      await _loadMyInspections();
-    } catch (_) {}
     if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
     _leaveSavedInspection(
       'Инспекция отправлена в отдел качества',
       submittedDraftId: id,
+      submittedInspection: submitted,
     );
-    await _loadSavedDrafts();
+    unawaited(_loadMyInspections(silent: true));
+    unawaited(_loadSavedDrafts());
   }
 
   Future<void> _submitInspection() async {
@@ -3924,7 +3932,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           draftInspectionId!,
         );
         if (qualityInspectionStatuses.contains(existing.status)) {
-          await _finishQualitySubmission(owner, privateId);
+          await _finishQualitySubmission(owner, privateId, existing);
           return;
         }
       }
@@ -3963,12 +3971,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _goToMissingInspectionStep(message);
         return;
       }
-      await repositories.inspections.submitToQuality(
+      final confirmed = await repositories.inspections.submitToQuality(
         inspectionId,
         draftId: _localDraftId,
       );
       if (!mounted || currentUser?.id != owner) return;
-      await _finishQualitySubmission(owner, privateId);
+      await _finishQualitySubmission(owner, privateId, confirmed);
     }
 
     try {
