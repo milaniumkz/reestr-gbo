@@ -118,19 +118,20 @@ export class InspectionDraftsService {
   await this.inspector(actor);
   if(!types.has(type)||!file?.buffer?.length||file.buffer.length>12*1024*1024||!Number.isInteger(version))throw new BadRequestException('Недопустимый файл черновика');
   const row=await this.shared(actor,id);await this.assertEditable(actor,id,token);if(row.version!==version)throw changed();
-  const files=row.files as Record<string,DraftFile>,checksum=createHash('sha256').update(file.buffer).digest('hex');
-  // Recheck current policy even for an identical original (the moderation
-  // service itself deduplicates safe in-flight/completed analysis). Reuse only
-  // the stored bytes, never a potentially stale review decision.
+  const checksum=createHash('sha256').update(file.buffer).digest('hex');
+  // Recheck current policy even for an identical original. Reuse only the
+  // stored bytes, never a potentially stale moderation decision.
   const verification=await this.moderation.check(file.buffer,file.originalname,draftPhotoType(type));
-  const sameOriginal=files[type]?.checksum===checksum;
-  const objectKey=sameOriginal?files[type].objectKey:`inspection-drafts/${row.userId}/${id}/${randomUUID()}`;
-  if(!sameOriginal)await this.storage.putObject({key:objectKey,body:file.buffer,createdById:actor.sub});
   return this.db.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
    const current=await this.shared(actor,id,tx);await this.open(current,tx);await requireDraftLease(tx,actor,id,token);
    if(current.version!==version)throw changed();
-   const next={...current.files as Record<string,DraftFile>,[type]:{objectKey,name:file.originalname.slice(0,200),checksum,mime:file.buffer.subarray(0,5).toString()==='%PDF-'?'application/pdf':'application/octet-stream',verification:{moderationStatus:verification.moderationStatus,moderationReason:verification.moderationReason??null,moderationModel:verification.moderationModel??null}}};
+   const files=current.files as Record<string,DraftFile>;
+   const matching=files[type]?.checksum===checksum?files[type]:null;
+   const objectKey=matching?.objectKey??`inspection-drafts/${current.userId}/${id}/${randomUUID()}`;
+   // Only the request that owns this revision can write physical storage.
+   if(!matching)await this.storage.putObject({key:objectKey,body:file.buffer,createdById:actor.sub},tx);
+   const next={...files,[type]:{objectKey,name:file.originalname.slice(0,200),checksum,mime:file.buffer.subarray(0,5).toString()==='%PDF-'?'application/pdf':'application/octet-stream',verification:{moderationStatus:verification.moderationStatus,moderationReason:verification.moderationReason??null,moderationModel:verification.moderationModel??null}}};
    await tx.inspectionDraft.update({where:{id},data:{files:next,version:{increment:1}}});return this.dto(await this.shared(actor,id,tx),actor);
   });
  }
