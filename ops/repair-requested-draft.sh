@@ -36,7 +36,7 @@ const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')}
  if(mode==='inspect')for(const r of candidates.filter(r=>r.id==='947e7dae-dd84-4896-a117-af9a031619e9'||r.userId==='95ea5af1-1c5a-4c7e-a39b-8ae2e52aa6f3')){const fs=require('node:fs'),p=require('node:path');const files=Object.entries(r.files).map(([type,f])=>{try{const n=fs.statSync(p.join(process.env.LOCAL_STORAGE_PATH||'/opt/reestr/storage',process.env.S3_BUCKET||'reestr',f.objectKey));return {type,bytes:n.size,readable:true}}catch{return {type,readable:false}}});console.log(JSON.stringify({reportedEditorDraftId:r.id,certificateNumber:r.fields.inspectionCertificateNumber||null,version:r.version,step:r.fields.screen,updatedAt:r.updatedAt,leasePresent:!!r.editLease,files}));}
  const plate=v=>String(v||'').replace(/[^0-9A-Za-zА-Яа-я]/g,'').toUpperCase().replace(/[АВЕКМНОРСТУХ]/g,c=>({'А':'A','В':'B','Е':'E','К':'K','М':'M','Н':'H','О':'O','Р':'P','С':'C','Т':'T','У':'Y','Х':'X'}[c]));
  if(mode==='inspect')console.log(JSON.stringify({organizationDraftIdentifiers:candidates.filter(r=>r.organizationId===organizationId).map(r=>({id:r.id,number:r.fields.inspectionCertificateNumber||null,plate:r.fields.vehiclePlate||null,version:r.version,leased:!!r.editLease}))}));
- const rows=candidates.filter(r=>normalize(r.fields.inspectionCertificateNumber)==='11240'||plate(r.fields.vehiclePlate)==='376PVA03');
+ const rows=candidates.filter(r=>normalize(r.fields.inspectionCertificateNumber)==='11250'||plate(r.fields.vehiclePlate)==='979AQ03');
  if(mode==='inspect'&&!rows.length){const holders=await db.user.findMany({where:{fullName:{contains:'Ильдар',mode:'insensitive'}},select:{id:true}});console.log(JSON.stringify({reportedEditorMatches:holders.length,totalPrivateDrafts:candidates.length}));const ids=new Set(holders.map(u=>u.id));for(const r of candidates.filter(r=>ids.has(r.editLease?.userId)))console.log(JSON.stringify({relatedLeaseDraftId:r.id,organizationId:r.organizationId,certificateNumber:r.fields.inspectionCertificateNumber||null,version:r.version,step:r.fields.screen,fileCount:Object.keys(r.files).length,editorId:r.editLease.userId,leaseExpiresAt:r.editLease.expiresAt,updatedAt:r.updatedAt}));}
  console.log(JSON.stringify({matchingDrafts:rows.length}));
  for(const row of rows){
@@ -50,13 +50,21 @@ const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')}
   const result=await db.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
    const before=await tx.inspectionDraft.findUniqueOrThrow({where:{id},include:{editLease:true}});
-   check(before.organizationId===organizationId&&before.fields.inspectionCertificateNumber==='11240'&&before.version===expected);
-   const linked=await tx.inspection.findUnique({where:{id:before.fields.draftInspectionId||id},select:{status:true}});
-   check(!linked||!['submitted','quality_approved','approved'].includes(linked.status));
-   const removed=await tx.inspectionDraftLease.deleteMany({where:{draftId:id}});
-   const after=await tx.inspectionDraft.findUniqueOrThrow({where:{id}});check(digest(after)===digest(before));
-   await tx.auditLog.create({data:{action:'support.inspection_draft.unlock',entity:'inspection_draft',entityId:id,metadata:{source:'owner-requested-inaccessible-draft',organizationId,version:expected,previousEditorId:before.editLease?.userId,filesPreserved:true,fieldsPreserved:true}}});
-   return {draftUnlocked:removed.count===1,draftDataPreserved:true,version:after.version,fileCount:Object.keys(after.files).length};
+   check(before.id==='4d4a09b8-e485-4b48-a9f5-51ff05a8f98a'&&before.userId==='25ed348b-b2f2-4ee8-ae27-57009080581c'&&before.organizationId===organizationId&&before.fields.inspectionCertificateNumber==='11250'&&before.version===expected);
+   check(!before.editLease||before.editLease.expiresAt<=new Date());
+   check(Object.keys(before.files).length===0);
+   const keys=['ownerId','ownerName','ownerPhone','ownerAddress','vehiclePlate','vehicleVin','vehicleMakeModel','vehicleYear','vehicleColor','cylinderNumber','secondCylinderNumber','cylinderMaker','cylinderVolume','cylinderProductionDate','cylinderFuel','reducerName','controlUnitName','cylinderShape','draftInspectionId','draftVehicleId','cylinderPhotoName','vehiclePhotoName','techPassportPhotoName','documentFileName'];
+   check(keys.every(k=>before.fields[k]==null||before.fields[k]===''));
+   check(Object.keys(before.fields.packageDocumentNames||{}).length===0&&!before.fields.usesTwoCylinders);
+   const linked=await tx.inspection.findUnique({where:{id},select:{status:true}});check(!linked);
+   // Preserve the last user-edit timestamp so the richer phone checkpoint
+   // continues to win list ordering. This is a rescue of an otherwise empty
+   // remote shell, not deletion/recreation or a rollback of its version.
+   const fields={...before.fields,inspectionCertificateNumber:''};
+   const after=await tx.inspectionDraft.update({where:{id},data:{fields,version:{increment:1},updatedAt:before.updatedAt}});
+   check(JSON.stringify({...after.fields,inspectionCertificateNumber:'11250'})===JSON.stringify(before.fields));
+   await tx.auditLog.create({data:{action:'support.inspection_draft.recover_local_checkpoint',entity:'inspection_draft',entityId:id,metadata:{source:'owner-requested-11250-recovery',organizationId,before:{version:expected,message:'Certificate number 11250; empty remote shell; full database backup created'},after:{version:after.version,message:'Keep UUID, author, GPS, timestamps and files. Allow richer local checkpoint to restore number and fields.'}}}});
+   return {draftCheckpointRepaired:true,id,version:after.version,originalNumber:'11250',otherFieldsPreserved:true,fileCount:Object.keys(after.files).length};
   });console.log(JSON.stringify(result));
  }
 })().catch(()=>{console.error('Scoped draft operation failed; no draft contents changed');process.exitCode=1}).finally(()=>db.$disconnect());
