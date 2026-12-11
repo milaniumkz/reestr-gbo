@@ -550,6 +550,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _draftEditors = <String, String>{};
   final _releasedDraftIds = <String>{};
   final _draftReleases = <String, Future<void>>{};
+  final _draftsWaitingForOnlineClaim = <String>{};
   String? _activeEditingDraftId;
   Timer? _draftLeaseTimer;
 
@@ -963,6 +964,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _draftFiles.clear();
     _draftFieldJson.clear();
     _remoteDraftIds.clear();
+    _draftsWaitingForOnlineClaim.clear();
     _fullySyncedDraftIds.clear();
     _draftConflict = false;
     _openingDraft = false;
@@ -1181,6 +1183,27 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             _draftVersions[id] ??
             (snapshot.fields['remoteVersion'] as num?)?.toInt() ??
             0;
+        if (_draftsWaitingForOnlineClaim.contains(id)) {
+          final claim = await repositories.inspections.claimDraft(id);
+          if (!mounted || currentUser?.id != owner) return;
+          if (claim['version'] != version) {
+            // Do not overwrite a newer shared checkpoint after editing offline.
+            // The local snapshot remains available on this device.
+            if (_localDraftId == id && screen >= 15 && screen <= 23) {
+              _startDraftLease(owner, id);
+            }
+            throw const ApiException(409, draftSyncConflictMessage);
+          }
+          _draftAuthors[id] = claim['userId'] as String? ?? owner;
+          _draftFiles[id] = Map<String, dynamic>.from(
+            claim['files'] as Map? ?? {},
+          );
+          _draftFieldJson[id] = jsonEncode(claim['fields']);
+          _draftsWaitingForOnlineClaim.remove(id);
+          if (_localDraftId == id && screen >= 15 && screen <= 23) {
+            _startDraftLease(owner, id);
+          }
+        }
         final encoded = jsonEncode(f);
         Map<String, dynamic>? record;
         if (_draftFieldJson[id] != encoded || version == 0) {
@@ -1362,59 +1385,72 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!mounted || currentUser?.id != owner || intent != _inspectionIntent) {
         return;
       }
-      if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
-        _ensureDraftToken(owner, draft.id);
-        final record = await repositories.inspections.claimDraft(draft.id);
-        if (!mounted ||
-            currentUser?.id != owner ||
-            intent != _inspectionIntent) {
-          await repositories.inspections.releaseDraft(draft.id);
-          return;
-        }
-        _draftAuthors[draft.id] = record["userId"] as String? ?? owner;
-        _startDraftLease(owner, draft.id);
-        final version = (record['version'] as num).toInt();
-        _draftFiles[draft.id] = Map<String, dynamic>.from(
-          record['files'] as Map? ?? {},
-        );
-        _draftFieldJson[draft.id] = jsonEncode(record['fields']);
-        final localVersion =
-            (local?.fields['remoteVersion'] as num?)?.toInt() ?? 0;
-        if (local == null || version > localVersion) {
-          final fields = Map<String, dynamic>.from(record['fields'] as Map)
-            ..['remoteVersion'] = version;
-          _restoreStagedPhotoNames(
-            fields,
-            Map<String, dynamic>.from(record['files'] as Map? ?? {}),
-          );
-          final files = <String, List<int>>{};
-          for (final type in (record['files'] as Map? ?? {}).keys) {
-            if (type == 'applicant_questionnaire') continue;
-            files[type as String] = await repositories.inspections.draftFile(
-              draft.id,
-              type,
-            );
-          }
+      var localOnly = false;
+      try {
+        if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
+          _ensureDraftToken(owner, draft.id);
+          final record = await repositories.inspections.claimDraft(draft.id);
           if (!mounted ||
               currentUser?.id != owner ||
               intent != _inspectionIntent) {
+            await repositories.inspections.releaseDraft(draft.id);
             return;
           }
-          await _recovery.save(
-            owner,
-            InspectionRecoverySnapshot(fields: fields, files: files),
-          );
-          _draftVersions[draft.id] = version;
+          _draftAuthors[draft.id] = record["userId"] as String? ?? owner;
+          _startDraftLease(owner, draft.id);
+          final version = (record['version'] as num).toInt();
           _draftFiles[draft.id] = Map<String, dynamic>.from(
             record['files'] as Map? ?? {},
           );
           _draftFieldJson[draft.id] = jsonEncode(record['fields']);
+          final localVersion =
+              (local?.fields['remoteVersion'] as num?)?.toInt() ?? 0;
+          if (local == null || version > localVersion) {
+            final fields = Map<String, dynamic>.from(record['fields'] as Map)
+              ..['remoteVersion'] = version;
+            _restoreStagedPhotoNames(
+              fields,
+              Map<String, dynamic>.from(record['files'] as Map? ?? {}),
+            );
+            final files = <String, List<int>>{};
+            for (final type in (record['files'] as Map? ?? {}).keys) {
+              if (type == 'applicant_questionnaire') continue;
+              files[type as String] = await repositories.inspections.draftFile(
+                draft.id,
+                type,
+              );
+            }
+            if (!mounted ||
+                currentUser?.id != owner ||
+                intent != _inspectionIntent) {
+              return;
+            }
+            await _recovery.save(
+              owner,
+              InspectionRecoverySnapshot(fields: fields, files: files),
+            );
+            _draftVersions[draft.id] = version;
+            _draftFiles[draft.id] = Map<String, dynamic>.from(
+              record['files'] as Map? ?? {},
+            );
+            _draftFieldJson[draft.id] = jsonEncode(record['fields']);
+          }
         }
+      } catch (error) {
+        if (!kIsWeb ||
+            local == null ||
+            local.fields['organizationId'] !=
+                _currentInspectionOrganization?.id ||
+            !isDraftTransportFailure(error)) {
+          rethrow;
+        }
+        localOnly = true;
       }
       _recoveryCompleted = false;
       if (!await _restoreInspectionRecovery(
         draftId: draft.id,
         intent: intent,
+        localOnly: localOnly,
       )) {
         throw StateError('Черновик недоступен');
       }
@@ -1544,6 +1580,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<bool> _restoreInspectionRecovery({
     String? draftId,
     int? intent,
+    bool localOnly = false,
   }) async {
     final selection = intent ?? _inspectionIntent;
     if (!_canRecover || selection != _inspectionIntent) return false;
@@ -1552,55 +1589,61 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         mounted && selection == _inspectionIntent && currentUser?.id == owner;
     _restoringRecovery = true;
     try {
-      var saved = draftId == null
+      final initial = draftId == null
           ? await _recovery.read(owner)
           : await _recovery.readDraft(owner, draftId);
-      if (!current() || saved == null) return false;
+      if (!current() || initial == null) return false;
+      var saved = initial;
       final storedId =
           saved.fields['localDraftId'] as String? ?? draftId ?? 'legacy';
-      if (kIsWeb &&
-          _remoteDraftIds.contains(storedId) &&
-          _activeEditingDraftId != storedId) {
-        await _draftReleases[storedId];
-        if (!current()) return false;
-        _ensureDraftToken(owner, storedId);
-        final record = await repositories.inspections.claimDraft(storedId);
-        if (!current()) {
-          await repositories.inspections.releaseDraft(storedId);
-          return false;
-        }
-        _draftAuthors[storedId] = record['userId'] as String? ?? owner;
-        _draftFiles[storedId] = Map<String, dynamic>.from(
-          record['files'] as Map? ?? {},
-        );
-        _draftFieldJson[storedId] = jsonEncode(record['fields']);
-        final version = (record['version'] as num).toInt();
-        if (version > ((saved.fields['remoteVersion'] as num?)?.toInt() ?? 0)) {
-          final files = <String, List<int>>{};
-          for (final type in (record['files'] as Map? ?? {}).keys) {
-            if (type != 'applicant_questionnaire') {
-              files[type as String] = await repositories.inspections.draftFile(
-                storedId,
-                type,
-              );
-            }
-          }
+      try {
+        if (kIsWeb &&
+            !localOnly &&
+            _remoteDraftIds.contains(storedId) &&
+            _activeEditingDraftId != storedId) {
+          await _draftReleases[storedId];
+          if (!current()) return false;
+          _ensureDraftToken(owner, storedId);
+          final record = await repositories.inspections.claimDraft(storedId);
           if (!current()) {
             await repositories.inspections.releaseDraft(storedId);
             return false;
           }
-          final fields = {
-            ...Map<String, dynamic>.from(record['fields'] as Map),
-            'remoteVersion': version,
-          };
-          _restoreStagedPhotoNames(
-            fields,
-            Map<String, dynamic>.from(record['files'] as Map? ?? {}),
+          _draftAuthors[storedId] = record['userId'] as String? ?? owner;
+          _draftFiles[storedId] = Map<String, dynamic>.from(
+            record['files'] as Map? ?? {},
           );
-          saved = InspectionRecoverySnapshot(fields: fields, files: files);
-          await _recovery.save(owner, saved);
+          _draftFieldJson[storedId] = jsonEncode(record['fields']);
+          final version = (record['version'] as num).toInt();
+          if (version >
+              ((saved.fields['remoteVersion'] as num?)?.toInt() ?? 0)) {
+            final files = <String, List<int>>{};
+            for (final type in (record['files'] as Map? ?? {}).keys) {
+              if (type != 'applicant_questionnaire') {
+                files[type as String] = await repositories.inspections
+                    .draftFile(storedId, type);
+              }
+            }
+            if (!current()) {
+              await repositories.inspections.releaseDraft(storedId);
+              return false;
+            }
+            final fields = {
+              ...Map<String, dynamic>.from(record['fields'] as Map),
+              'remoteVersion': version,
+            };
+            _restoreStagedPhotoNames(
+              fields,
+              Map<String, dynamic>.from(record['files'] as Map? ?? {}),
+            );
+            saved = InspectionRecoverySnapshot(fields: fields, files: files);
+            await _recovery.save(owner, saved);
+          }
+          _startDraftLease(owner, storedId);
         }
-        _startDraftLease(owner, storedId);
+      } catch (error) {
+        if (!kIsWeb || !isDraftTransportFailure(error)) rethrow;
+        localOnly = true;
       }
 
       if (kIsWeb &&
@@ -1627,10 +1670,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       InspectionSummary? detail;
       final id = f['draftInspectionId'];
-      if (id is String && id.isNotEmpty) {
-        detail = await repositories.inspections.detail(id);
+      if (!localOnly && id is String && id.isNotEmpty) {
+        try {
+          detail = await repositories.inspections.detail(id);
+        } catch (error) {
+          if (!kIsWeb || !isDraftTransportFailure(error)) rethrow;
+          localOnly = true;
+        }
         if (!current()) return false;
-        if (!['draft', 'rejected'].contains(detail.status)) {
+        if (detail != null && !['draft', 'rejected'].contains(detail.status)) {
           await _recovery.clearDraft(
             owner,
             f['localDraftId'] as String? ?? 'legacy',
@@ -1639,6 +1687,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
       }
       if (!current()) return false;
+      if (localOnly && kIsWeb) {
+        final localId = f['localDraftId'] as String?;
+        if (localId != null) {
+          _releasedDraftIds.remove(localId);
+          if (_remoteDraftIds.contains(localId) ||
+              ((f['remoteVersion'] as num?)?.toInt() ?? 0) > 0) {
+            _draftsWaitingForOnlineClaim.add(localId);
+          }
+        }
+      }
       Position? position(dynamic data) =>
           data is Map ? Position.fromMap(data) : null;
       final restoredFiles = saved.files;
@@ -1781,10 +1839,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           ..add(_homeScreenForRoleCode(_roleCode));
         screen = target;
         _webInspectionInProgress = true;
-        apiState =
-            'Незавершённая инспекция восстановлена. Продолжайте с сохранённого шага.';
+        apiState = localOnly
+            ? 'Черновик открыт с этого устройства. Серверное сохранение продолжится после восстановления связи.'
+            : 'Незавершённая инспекция восстановлена. Продолжайте с сохранённого шага.';
       });
       _rememberInspectionNavigation();
+      if (localOnly) {
+        _recoveryTimer?.cancel();
+        _recoveryTimer = Timer(
+          const Duration(milliseconds: 400),
+          () => unawaited(_persistInspectionRecovery(immediateRemote: true)),
+        );
+      }
       unawaited(_warmInspectionLocation());
       return true;
     } catch (error) {
