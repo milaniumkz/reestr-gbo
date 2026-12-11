@@ -22,6 +22,7 @@ const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')}
  const normalize=v=>String(v||'').replace(/[^0-9]/g,'').replace(/^0+/,'');
  const candidates=await db.inspectionDraft.findMany({where:{},include:{editLease:{include:{session:{select:{revokedAt:true,expiresAt:true}},editor:{select:{isBlocked:true,mustChangePassword:true}}}}}});
  const rows=candidates.filter(r=>normalize(r.fields.inspectionCertificateNumber)==='11240');
+ if(mode==='inspect'&&!rows.length){const holders=await db.user.findMany({where:{fullName:{contains:'Ильдар',mode:'insensitive'}},select:{id:true}});const ids=new Set(holders.map(u=>u.id));for(const r of candidates.filter(r=>ids.has(r.editLease?.userId)))console.log(JSON.stringify({relatedLeaseDraftId:r.id,organizationId:r.organizationId,certificateNumber:r.fields.inspectionCertificateNumber||null,version:r.version,step:r.fields.screen,fileCount:Object.keys(r.files).length,editorId:r.editLease.userId,leaseExpiresAt:r.editLease.expiresAt,updatedAt:r.updatedAt}));}
  console.log(JSON.stringify({matchingDrafts:rows.length}));
  for(const row of rows){
   const lease=row.editLease,linked=await db.inspection.findUnique({where:{id:row.fields.draftInspectionId||row.id},select:{id:true,status:true}});
