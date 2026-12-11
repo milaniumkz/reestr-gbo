@@ -19,6 +19,8 @@ const digest=row=>createHash('sha256').update(JSON.stringify({fields:row.fields,
 const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')};
 (async()=>{
  check(process.env.APP_ENVIRONMENT!=='sandbox');
+ {const fs=require('node:fs');for(const name of ['common/sensitive-fields.interceptor.js','inspections/inspection-drafts.service.js']){const prod=fs.readFileSync('/opt/reestr/app/backend/dist/src/'+name),test=fs.readFileSync('/opt/reestr-test/app/backend/dist/src/'+name);console.log(JSON.stringify({component:name,productionEqualsSandbox:prod.equals(test),productionHash:createHash('sha256').update(prod).digest('hex'),sandboxHash:createHash('sha256').update(test).digest('hex')}));}}
+
  console.log(JSON.stringify({publicApiSessionInThisDatabase:!!await db.session.findUnique({where:{id:'e7b89333-575e-4197-b8dd-05300bf09c24'},select:{id:true}})}));
  const normalize=v=>String(v||'').replace(/[^0-9]/g,'').replace(/^0+/,'');
  if(mode==='inspect'){
