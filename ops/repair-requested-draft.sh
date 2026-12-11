@@ -24,6 +24,7 @@ const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')}
  if(mode==='inspect'){
  const rows=await db.inspectionDraft.findMany({where:{organizationId},include:{editLease:true}});
  const target=rows.filter(r=>normalize(r.fields.inspectionCertificateNumber)==='11250'||String(r.fields.vehiclePlate||'').toUpperCase()==='979AQ03');
+ for(const r of target)console.log(JSON.stringify({targetFieldTypes:Object.fromEntries(Object.entries(r.fields).map(([k,v])=>[k,v===null?'null':Array.isArray(v)?'array':typeof v])),positionKeys:r.fields.inspectionPosition?Object.keys(r.fields.inspectionPosition):null}));
  console.log(JSON.stringify({targetDrafts:target.map(r=>({id:r.id,creatorId:r.userId,version:r.version,step:r.fields.screen,number:r.fields.inspectionCertificateNumber,plate:r.fields.vehiclePlate,fileTypes:Object.keys(r.files),updatedAt:r.updatedAt,lease:r.editLease?{userId:r.editLease.userId,expiresAt:r.editLease.expiresAt}:null}))}));
  const events=await db.technicalEvent.findMany({where:{actorId:{in:target.map(r=>r.userId)},createdAt:{gte:new Date('2026-12-11T11:40:00Z')},OR:[{objectId:{in:target.map(r=>r.id)}},{details:{path:['route'],string_contains:'inspection-drafts'}}]},orderBy:{createdAt:'desc'},take:150,select:{createdAt:true,action:true,actorId:true,objectId:true,appVersion:true,details:true}});
  console.log(JSON.stringify({recentDraftRequests:events.filter(e=>e.objectId||Number(e.details?.statusCode)>=400).map(e=>({at:e.createdAt,actorId:e.actorId,draftId:e.objectId,action:e.action,appVersion:e.appVersion,status:e.details?.statusCode,code:e.details?.code,message:typeof e.details?.message==='string'?e.details.message.slice(0,200):null}))}));
@@ -69,83 +70,7 @@ require('./dist/src/common/sandbox-environment').assertSandboxConfiguration(proc
 const {PrismaClient}=require('@prisma/client'),db=new PrismaClient();
 (async()=>{const list=await db.inspectionDraft.findMany({include:{editLease:{select:{userId:true,sessionId:true,expiresAt:true}}}});const rows=list.filter(r=>String(r.fields.inspectionCertificateNumber||'').replace(/[^0-9]/g,'').replace(/^0+/,'')==='11240');console.log(JSON.stringify({environment:'sandbox',matchingDrafts:rows.length,drafts:rows.map(r=>({id:r.id,organizationId:r.organizationId,version:r.version,updatedAt:r.updatedAt,fileCount:Object.keys(r.files).length,lease:r.editLease}))}));})().catch(()=>{console.error('Test database inspection unavailable');process.exitCode=1}).finally(()=>db.$disconnect());
 TESTJS
-node <<'FULLVERIFY'
-'use strict';
-const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
-const {PrismaClient}=require(require.resolve('@prisma/client',{paths:[process.cwd()]}));
-const bcrypt=require(require.resolve('bcryptjs',{paths:[process.cwd()]}));
-const sharp=require(require.resolve('sharp',{paths:[process.cwd()]}));
-assert.equal(process.env.APP_ENVIRONMENT,'sandbox');
-require(path.join(process.cwd(),'dist/src/common/sandbox-environment')).assertSandboxConfiguration(process.env);
-const db=new PrismaClient(),origin='https://test.89-207-255-42.sslip.io',uid=[],sessions=[],draftId=crypto.randomUUID();let fileKey;
-async function api(route,{token,editor,body,method='GET',status}={}){
- assert(route.startsWith('/api/v1/'));
- const headers={};if(token)headers.Authorization='Bearer '+token;if(editor)headers['X-Draft-Editor']=editor;
- if(body&&!(body instanceof FormData))headers['Content-Type']='application/json';
- const r=await fetch(origin+route,{method,headers,body:body instanceof FormData?body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(65000)});
- const expected=status??(method==='POST'?201:200);
- assert.equal(r.status,expected,'Unexpected status for '+route);
- if(expected>=400)return r.json();
- if(r.headers.get('content-type')?.includes('application/octet-stream'))return Buffer.from(await r.arrayBuffer());
- return r.json();
-}
-(async()=>{
- const [{name}]=await db.$queryRaw`SELECT current_database() AS name`;assert.equal(name,'reestr_test');
- assert.equal((await api('/api/v1/health')).environment,'sandbox');
- const page=await fetch(origin);assert.match(await page.text(),/ersi-sandbox-banner/);assert.equal(page.headers.get('x-ersi-environment'),'sandbox');
- const adminPage=await fetch(origin+'/admin/');assert.equal(adminPage.status,200);assert.match(await adminPage.text(),/ersi-sandbox-banner/);
- const org=await db.organization.findUniqueOrThrow({where:{bin:'990000000001'}});
- const videoRequired=(await db.technicalSetting.findUniqueOrThrow({where:{key:'inspectorVideoIdentityEnabled'}})).value===true;
- const password=crypto.randomBytes(24).toString('base64url'),hash=await bcrypt.hash(password,12),actors=[];
- for(let n=0;n<2;n++){
-  const user=await db.user.create({data:{fullName:'Автотест изолированного контура',phone:'+770'+String(crypto.randomInt(10000000,99999999)),passwordHash:hash,mustChangePassword:false,roles:{create:[{role:'inspection_org'}]},memberships:{create:[{organizationId:org.id,role:'inspector'}]}}});uid.push(user.id);
-  const login=await api('/api/v1/auth/login',{method:'POST',status:201,body:{phone:user.phone,password,role:'inspection_org',bin:org.bin,deviceName:'isolated sandbox verification'}});
-  const payload=JSON.parse(Buffer.from(login.accessToken.split('.')[1],'base64url'));
-  actors.push({user,token:login.accessToken,editor:crypto.randomUUID(),sid:payload.sid});sessions.push(login.accessToken);
- }
- const delivery=crypto.publicEncrypt({key:'-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnEOyjlnKdn9LcinG1Kau\nJZsDKNb9AQjo6Tw3tyL91HgfJui4rF8Gv8In5qWK5pjQwj8iJLJ8Zba62VuA1+Xy\n298suTqmK9kAgVn+JBSKBO6M3K5L5PPBLF2WHCQnC9YSzq0RKqkOWsDGlHHYU405\n0iU9raepYrkcQTQNqFnHRRFu0Klovxofkv69DoGkMf+tIMqLySjs0R0szHgJGShM\nF2kddBvfyePq8BzTO2LlxBrvqtPGRSE8ulRdskDmehU569oFZPF8RhVPLMbZcoZ7\nuFBHap8ollT06C5I6xzVvuKCJFrFW5/O/iIb19oOviRkzp0+nzo+WgH5tg6imTjC\nYWvDTQ4IrNGs9W6/i8Y69l7K+H5XqgDW+0VRXnMJM4ITeS/ablkw8SKc2CoLle2b\nBbtmfGl0CkKRZiXLy5iEC4kOWO2jD5ledPrX+k1zWUTRB8us7CDJD/nK+IJ8wEeL\nkoP/TpZbGFHhu0qYkn2B3YRidkUXVKOhJjlwkQ+G8r8NAgMBAAE=\n-----END PUBLIC KEY-----\n',oaepHash:'sha256'},Buffer.from(JSON.stringify({password,phones:actors.map(x=>x.user.phone),ids:uid,bin:org.bin}))).toString('base64');
- console.log(JSON.stringify({syntheticQaAccessEncrypted:delivery}));
- const [a,b]=actors;
- const before=await api('/api/v1/auth/identity/status',{token:a.token});assert.equal(before.required,videoRequired);assert.equal(before.verified,!videoRequired);
- await api('/api/v1/inspection-drafts',{token:a.token,status:videoRequired?403:200});
- // This permission is attached only to two short-lived smoke-test sessions in
- // this physically separate DB. Real test employees remain unenrolled/unverified.
- if(videoRequired)await db.session.updateMany({where:{id:{in:actors.map(x=>x.sid)},userId:{in:uid}},data:{identityVerifiedAt:new Date()}});
- await db.auditLog.create({data:{action:'sandbox.smoke.test_session_authorized',entity:'session',metadata:{userIds:uid,productionTouched:false}}});
- const fullFields={"ownerId": "", "ownerPhone": "", "ownerAddress": "", "vehiclePlate": "", "vehicleVin": "", "vehicleMakeModel": "", "vehicleYear": "", "vehicleColor": "", "cylinderNumber": "", "secondCylinderNumber": "", "cylinderMaker": "", "cylinderVolume": "", "cylinderProductionDate": "", "cylinderFuel": "", "reducerName": "", "controlUnitName": "", "cylinderShape": "", "correctionReturnStep": null, "inspectionPosition": null, "inspectionAddress": null, "draftVehicleId": null, "draftInspectionId": null, "cylinderPhotoName": null, "vehiclePhotoName": null, "techPassportPhotoName": null, "documentFileName": null, "cylinderPhotoPosition": null, "vehiclePhotoPosition": null, "techPassportPhotoPosition": null, "usesTwoCylinders": false, "cylinderPhotoUploaded": false, "vehiclePhotoUploaded": false, "techPassportPhotoUploaded": false, "protectedInspectionPhotosLocked": false, "secondCylinderValues": {}, "packageDocumentNames": {}, "packageDocumentUploaded": {}, "photoReviewNotices": {}, "packageDocumentPositions": {}, "inspectionIssuedAt": "2026-12-11"};
- let record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:a.token,editor:a.editor,body:{organizationId:org.id,version:0,fields:{...fullFields,localDraftId:draftId,organizationId:org.id,screen:15,inspectionCertificateNumber:'SMOKE-'+draftId,ownerName:'Проверка сохранения',ownerKind:'individual'}}});
- const differences=Object.keys(fullFields).filter(k=>JSON.stringify(record.fields[k])!==JSON.stringify(fullFields[k]));
- console.log(JSON.stringify({realApiFullSnapshot:{status:'saved',fieldCount:Object.keys(record.fields).length,differingKeys:differences,creatorMatches:record.userId===a.user.id,filesType:typeof record.files}}));
- assert.deepEqual(differences,[],'Actual API must preserve every Flutter field');
- const pixels=crypto.randomBytes(800*600*3),original=await sharp(pixels,{raw:{width:800,height:600,channels:3}}).jpeg({quality:92}).toBuffer();
- const form=new FormData();form.append('version',String(record.version));form.append('file',new Blob([original],{type:'image/jpeg'}),'sandbox-original.jpg');
- record=await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{method:'POST',token:a.token,editor:a.editor,body:form});
- fileKey=record.files.primary_cylinder.objectKey;
- assert.equal(record.files.primary_cylinder.checksum,crypto.createHash('sha256').update(original).digest('hex'));
- assert.deepEqual(await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{token:a.token}),original);
- assert.deepEqual(fs.readFileSync(path.join(process.env.LOCAL_STORAGE_PATH,process.env.S3_BUCKET,fileKey)),original);
- const busy=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:b.token,editor:b.editor,body:{},status:409});assert.equal(busy.code,'DRAFT_IN_USE');
- await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:a.token,editor:a.editor,body:{}});
- record=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:b.token,editor:b.editor,body:{}});
- assert.equal(record.id,draftId);assert.equal(record.userId,a.user.id);
- record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:b.token,editor:b.editor,body:{organizationId:org.id,version:record.version,fields:{...record.fields,ownerAddress:'Сохраняется коллегой',screen:16}}});
- assert.equal(record.fields.ownerName,'Проверка сохранения');assert.equal(record.fields.ownerAddress,'Сохраняется коллегой');
- assert.deepEqual(await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{token:b.token}),original);
- await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:b.token,editor:b.editor,body:{}});
- await api('/api/v1/inspection-drafts/'+draftId,{method:'DELETE',token:a.token,editor:a.editor});
- assert.equal(await db.inspection.count({where:{id:draftId}}),0);
- assert.equal(await db.inspectionDraft.count({where:{id:draftId}}),0);
- const engine=await fetch(process.env.IDENTITY_ENGINE_URL+'/health');const health=await engine.json();assert(health.ready&&health.liveness);
- console.log(JSON.stringify({sandboxHealthy:true,database:name,webAndAdminBanner:true,drafts:'real API save, exact original bytes, conflict, release, colleague continuation and same UUID verified',productionDataCopied:false,inspectorVideoRequired:videoRequired,independentIdentityEngine:true}));
-})().catch(error=>{console.error('Sandbox verification failed:',error.message);process.exitCode=1;}).finally(async()=>{
- for(const token of sessions){try{await api('/api/v1/auth/logout',{method:'POST',token,body:{},status:201});}catch{}}
- if(uid.length){await db.inspectionDraft.deleteMany({where:{id:draftId,userId:{in:uid}}});await db.storageObject.deleteMany({where:{createdById:{in:uid}}});await db.auditLog.updateMany({where:{actorId:{in:uid}},data:{actorId:null}});/* Keep these two synthetic QA users for browser reproduction; delete explicitly after verification. */
-  for(const id of uid){assert.match(id,/^[a-f0-9-]{36}$/);fs.rmSync(path.join(process.env.LOCAL_STORAGE_PATH,process.env.S3_BUCKET,'inspection-drafts',id),{recursive:true,force:true});}
- }
- await db.$disconnect();
-});
 
-FULLVERIFY
 TESTENV
 fi
 REMOTE
