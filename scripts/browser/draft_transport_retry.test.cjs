@@ -33,6 +33,7 @@ try{
  await require('./seed_active_recovery.cjs')(p);
  await p.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify({localDraftId:arg.id,screen:15,organizationId:arg.org,ownerName:'PRESERVED OWNER',inspectionCertificateNumber:'777'}),[]),{id:first,org});
  await p.goto(origin+'/');await ready(p);
+ let navigations=0;p.on('framenavigated',f=>{if(f===p.mainFrame())navigations++});
  const message='Черновик сохранён на телефоне. Пока не удалось сохранить его на сервере.';
  await until(()=>rows.get(first)?.fields.ownerName==='PRESERVED OWNER');
  assert(attempts>=4);assert.equal(submissions,0);
@@ -41,6 +42,7 @@ try{
  const input=p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true});await input.click();await input.fill('PRESERVED OWNER UPDATED');await p.keyboard.press('Tab');
  await until(()=>rows.get(first)?.fields.ownerName==='PRESERVED OWNER UPDATED');
  await until(async()=>await p.getByText(message,{exact:false}).count()===0);
+ assert.equal(navigations,0);
  assert.equal(rows.size,1);assert.equal(submissions,0);
  console.log('PASS outage retries in the background without input, alerts, reload or home redirect; one draft retains the fields');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
