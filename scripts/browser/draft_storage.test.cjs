@@ -46,6 +46,17 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
  assert.equal(photoAck,false);
  console.log('PASS an old photo reply cannot acknowledge a retaken original with the same filename');
 
+ const pending=await p.evaluate(async()=>{
+  const s=window.ersiInspectionRecovery;
+  await s.stashPhoto('a','first','cylinder_label','unaccepted.jpg',new Uint8Array([9,8,7]),20);
+  await s.save('a',JSON.stringify({localDraftId:'first',ownerName:'KEEP FIELDS'}),[]);
+  const before=await s.read('a','first');
+  await s.save('a',JSON.stringify({localDraftId:'first',ownerName:'KEEP FIELDS'}),[{type:'primary_cylinder',bytes:new Uint8Array([9,8,7]),version:20}]);
+  const after=await s.read('a','first');
+  return {before:{files:before.files.length,pending:before.pendingPhotos.map(p=>({name:p.name,bytes:Array.from(p.bytes)}))},after:{files:after.files.map(f=>Array.from(f.bytes)),pending:after.pendingPhotos.length}};
+ });
+ assert.deepEqual(pending,{before:{files:0,pending:[{name:'unaccepted.jpg',bytes:[9,8,7]}]},after:{files:[[9,8,7]],pending:0}});
+ console.log('PASS rejected/unconfirmed photo survives field saves separately; accepting that exact original atomically clears its pending copy');
  await p.evaluate(async()=>await window.ersiInspectionRecovery.clear('a','first'));
  assert.deepEqual(await p.evaluate(async()=>(await window.ersiInspectionRecovery.list('a')).map(d=>d.id)),['second']);
  await p.reload();await p.addScriptTag({content:code});

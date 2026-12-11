@@ -263,4 +263,77 @@ void main() {
       );
     },
   );
+  test(
+    'position measurement flags and timestamp do not turn a confirmed write into a conflict',
+    () async {
+      final sent = {
+        ...fields,
+        'inspectionPosition': {
+          'latitude': 51.1,
+          'longitude': 71.2,
+          'timestamp': 1,
+          'has_altitude': false,
+          'altitude': 0.0,
+        },
+      };
+      final result = await recoverDraftWrite(
+        write: (v) async => row(
+          data: {
+            ...fields,
+            'inspectionPosition': {
+              'longitude': 71.2,
+              'latitude': 51.1,
+              'timestamp': 2,
+              'altitude': 0,
+            },
+          },
+        ),
+        read: () async => throw StateError('unexpected read'),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: sent,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      );
+      expect(result['version'], 2);
+    },
+  );
+  test(
+    'different recorded coordinates remain a conflict and diagnostic contains only field names',
+    () async {
+      String? reason;
+      final sent = {
+        ...fields,
+        'inspectionPosition': {'latitude': 51.1, 'longitude': 71.2},
+      };
+      await expectLater(
+        recoverDraftWrite(
+          write: (v) async => row(
+            data: {
+              ...fields,
+              'inspectionPosition': {'latitude': 52.1, 'longitude': 71.2},
+            },
+          ),
+          read: () async => row(
+            data: {
+              ...fields,
+              'inspectionPosition': {'latitude': 52.1, 'longitude': 71.2},
+            },
+          ),
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: sent,
+          photoChecksums: {},
+          knownPhotoChecksums: {},
+          onMismatch: (value) => reason = value,
+        ),
+        throwsA(isA<ApiException>()),
+      );
+      expect(reason, 'fields.inspectionPosition');
+    },
+  );
 }

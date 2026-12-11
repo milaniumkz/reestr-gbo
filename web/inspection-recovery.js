@@ -31,7 +31,12 @@
       const store=db.transaction('files').objectStore('files');
       const values=await Promise.all(types.map(type=>get(store,recordKey+'/'+type)));
       const files=values.map((bytes,i)=>{if(!(bytes instanceof Uint8Array)||!bytes.byteLength)throw Error('Incomplete recovery');return {type:types[i],bytes};});
-      return {fields:raw.fields,files,serverSynced:raw.serverSynced===true,acknowledgedFields:raw.acknowledgedFields||null};
+      const pendingPhotos=[];
+      for(const [type,photo] of Object.entries(raw.pendingPhotos||{})){
+        const bytes=await get(db.transaction('files').objectStore('files'),recordKey+'/pending/'+type);
+        if(bytes instanceof Uint8Array&&bytes.byteLength)pendingPhotos.push({type,name:photo.name,bytes});
+      }
+      return {fields:raw.fields,files,pendingPhotos,serverSynced:raw.serverSynced===true,acknowledgedFields:raw.acknowledgedFields||null};
     }),
     save:(owner,fields,files)=>serial(async()=>{
       if(!owner||fields.length>150000||files.length>20||files.some(f=>!f.type||f.bytes.byteLength>12*1024*1024))throw Error('Invalid recovery size');
@@ -39,13 +44,28 @@
       if(!/^[a-zA-Z0-9-]{1,80}$/.test(draftId))throw Error('Invalid draft ID');
       const db=await open(),recordKey=key(owner,draftId);
       const previous=await get(db.transaction('state').objectStore('state'),recordKey),versions=previous?.writer===writer?(savedVersions.get(recordKey)||new Map()):new Map();
+      const pendingPhotos={...(previous?.pendingPhotos||{})};
+      const slot=type=>({cylinder_label:'primary_cylinder',vehicle_photo:'primary_vehicle',tech_passport:'primary_tech'}[type]||type);
       await write(db,tx=>{
         const binary=tx.objectStore('files');
+        for(const [type,photo] of Object.entries(pendingPhotos)){
+          const accepted=files.find(f=>f.type===slot(type));
+          if(photo.writer===writer&&accepted?.version===photo.version){binary.delete(recordKey+'/pending/'+type);delete pendingPhotos[type];}
+        }
         for(const type of previous?.fileTypes||[])if(!files.some(f=>f.type===type))binary.delete(recordKey+'/'+type);
         for(const file of files)if(versions.get(file.type)!==file.version)binary.put(file.bytes,recordKey+'/'+file.type);
-        tx.objectStore('state').put({version:1,owner,draftId,writer,serverSynced:false,acknowledgedFields:previous?.acknowledgedFields||null,savedAt:new Date().toISOString(),fields,fileVersions:Object.fromEntries(files.map(f=>[f.type,f.version])),fileTypes:files.map(f=>f.type)},recordKey);
+        tx.objectStore('state').put({version:1,owner,draftId,writer,pendingPhotos,serverSynced:false,acknowledgedFields:previous?.acknowledgedFields||null,savedAt:new Date().toISOString(),fields,fileVersions:Object.fromEntries(files.map(f=>[f.type,f.version])),fileTypes:files.map(f=>f.type)},recordKey);
       });
       savedVersions.set(recordKey,new Map(files.map(f=>[f.type,f.version])));
+    }),
+    stashPhoto:(owner,id,type,name,bytes,version)=>serial(async()=>{
+      if(!/^[a-z_0-9]{1,60}$/.test(type)||!(bytes instanceof Uint8Array)||!bytes.byteLength||bytes.byteLength>12*1024*1024)throw Error('Invalid pending photo');
+      const db=await open(),recordKey=key(owner,id),raw=await get(db.transaction('state').objectStore('state'),recordKey);
+      if(!raw||raw.owner!==owner)throw Error('Draft checkpoint missing');
+      await write(db,tx=>{
+        tx.objectStore('files').put(bytes,recordKey+'/pending/'+type);
+        tx.objectStore('state').put({...raw,pendingPhotos:{...raw.pendingPhotos,[type]:{name,version,writer}}},recordKey);
+      });
     }),
     markVersion:(owner,id,version,expectedFields,expectedFiles)=>serial(async()=>{
       const db=await open(),recordKey=key(owner,id);
@@ -63,7 +83,7 @@
     }),
     clear:(owner,id)=>serial(async()=>{
       const db=await open(),recordKey=key(owner,id),previous=await get(db.transaction('state').objectStore('state'),recordKey);
-      await write(db,tx=>{for(const type of previous?.fileTypes||[])tx.objectStore('files').delete(recordKey+'/'+type);tx.objectStore('state').delete(recordKey);});
+      await write(db,tx=>{for(const type of previous?.fileTypes||[])tx.objectStore('files').delete(recordKey+'/'+type);for(const type of Object.keys(previous?.pendingPhotos||{}))tx.objectStore('files').delete(recordKey+'/pending/'+type);tx.objectStore('state').delete(recordKey);});
       savedVersions.delete(recordKey);
     }),
   };

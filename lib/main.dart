@@ -992,6 +992,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _recoveryTimer?.cancel();
     _localDraftId = null;
     _savedDrafts = [];
+    _pendingDraftPhotos.clear();
     _draftVersions.clear();
     _draftFiles.clear();
     _draftFieldJson.clear();
@@ -1142,6 +1143,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
+  final _pendingDraftPhotos = <String, PickedLocalFile>{};
   final _draftHashes = Expando<String>();
   final _draftFieldJson = <String, String>{};
   final _remoteDraftIds = <String>{};
@@ -1196,6 +1198,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }) => retryDraftTransport(
         () => recoverDraftWrite(
           write: write,
+          onMismatch: ClientTelemetry.recordDraftMismatch,
           read: () => repositories.inspections.draft(id),
           id: id,
           owner: _draftAuthors[id] ?? owner,
@@ -1437,6 +1440,33 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     );
   }
 
+  Future<InspectionRecoverySnapshot> _mergeRecoveredDraft(
+    String owner,
+    String id,
+    InspectionRecoverySnapshot local,
+    Map<String, dynamic> record,
+  ) async {
+    final merged = mergeDraftRecovery(local, record);
+    if (merged == null) throw StateError(draftSyncConflictMessage);
+    final files = {...merged.files};
+    for (final type in (record['files'] as Map? ?? {}).keys) {
+      if (type != 'applicant_questionnaire' && !files.containsKey(type)) {
+        files[type as String] = await repositories.inspections.draftFile(
+          id,
+          type,
+        );
+      }
+    }
+    final snapshot = InspectionRecoverySnapshot(
+      fields: merged.fields,
+      files: files,
+      acknowledgedFields: merged.acknowledgedFields,
+      pendingPhotos: local.pendingPhotos,
+    );
+    await _recovery.save(owner, snapshot);
+    return snapshot;
+  }
+
   Future<void> _resumeSavedDraft(InspectionRecoveryDraft draft) async {
     if (!_canRecover || _openingDraft) return;
     final owner = currentUser!.id;
@@ -1486,6 +1516,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           throw StateError(
             'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
           );
+        }
+        if (choice == DraftRestoreChoice.merge && local != null) {
+          await _mergeRecoveredDraft(owner, draft.id, local, record);
+          _draftVersions[draft.id] = version;
         }
         if (choice == DraftRestoreChoice.local && local != null) {
           await _recovery.markVersion(owner, draft.id, version);
@@ -1700,6 +1734,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
           );
         }
+        if (choice == DraftRestoreChoice.merge) {
+          saved = await _mergeRecoveredDraft(owner, storedId, saved, record);
+        }
         if (choice == DraftRestoreChoice.local) {
           saved = InspectionRecoverySnapshot(
             fields: {...saved.fields, 'remoteVersion': version},
@@ -1729,7 +1766,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             fields,
             Map<String, dynamic>.from(record['files'] as Map? ?? {}),
           );
-          saved = InspectionRecoverySnapshot(fields: fields, files: files);
+          saved = InspectionRecoverySnapshot(
+            fields: fields,
+            files: files,
+            pendingPhotos: saved.pendingPhotos,
+          );
           await _recovery.save(owner, saved);
           await _recovery.markVersion(
             owner,
@@ -1780,6 +1821,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!current()) return false;
       Position? position(dynamic data) =>
           data is Map ? Position.fromMap(data) : null;
+      _pendingDraftPhotos
+        ..clear()
+        ..addAll({
+          for (final e in saved.pendingPhotos.entries)
+            e.key: PickedLocalFile(
+              name: e.value.name,
+              bytes: Uint8List.fromList(e.value.bytes),
+            ),
+        });
       final restoredFiles = saved.files;
       _inspectionLocation = _newInspectionLocation()
         ..position = position(f['inspectionPosition'])
@@ -3126,6 +3176,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }) {
     final languageCode = Localizations.localeOf(context).languageCode;
     final owner = currentUser?.id, draft = _localDraftId;
+    var pendingPhoto = _canRecover ? _pendingDraftPhotos[photoType] : null;
     return capturePhotoWithPreview(
       context,
       title: title,
@@ -3137,6 +3188,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         return _validateSelectedFile(photoType, title, file);
       },
       capture: () async {
+        if (pendingPhoto != null) {
+          final original = pendingPhoto;
+          pendingPhoto = null;
+          return original;
+        }
+
         if (kIsWeb) {
           return pickLocalFile(
             const ['jpg', 'jpeg', 'png', 'heic', 'webp'],
@@ -3385,6 +3442,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           .toString();
       final record = await retryDraftTransport(
         () => recoverDraftWrite(
+          onMismatch: ClientTelemetry.recordDraftMismatch,
           write: (expected) => repositories.inspections.saveDraftFile(
             id,
             slot,
@@ -3436,6 +3494,22 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       throw StateError('Дождитесь завершения проверки файла');
     }
     await _persistInspectionRecovery(immediateRemote: true, retryRemote: true);
+    if (_canRecover &&
+        _localDraftId != null &&
+        !file.name.toLowerCase().endsWith('.pdf')) {
+      _pendingDraftPhotos[type] = file;
+      try {
+        await _recovery.stashPhoto(
+          currentUser!.id,
+          _localDraftId!,
+          type,
+          file.name,
+          file.bytes,
+        );
+      } catch (_) {
+        /* Server verification can still persist the original. */
+      }
+    }
     setState(() {
       _checkingSelectedFile = true;
       apiState = 'Проверка файла: $label';
@@ -3450,6 +3524,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           'Сервер не подтвердил проверку файла. Повторите загрузку.',
         );
       }
+      _pendingDraftPhotos.remove(type);
       _photoReviewNotices.remove(type);
       if (checked['moderationStatus'] == 'manual_review') {
         _photoReviewNotices[type] =
@@ -3457,6 +3532,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
     } catch (error) {
       if (isDraftTransportFailure(error) && _canRecover) {
+        _pendingDraftPhotos.remove(type);
         // Accept the original into the local outbox. The same guarded server
         // upload/moderation runs on background retry before final submission.
         // A network outage must never ask the inspector to retake a good shot.
@@ -4541,6 +4617,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         await _releaseDraftEditor(owner, editing);
       }
       if (!mounted || intent != _inspectionIntent) return;
+      _pendingDraftPhotos.clear();
       _localDraftId = newInspectionDraftId();
       _lastDraftStep = 15;
       _correctionReturnStep = null;

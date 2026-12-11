@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'api_client.dart';
 
 typedef DraftRecord = Map<String, dynamic>;
@@ -6,25 +5,62 @@ typedef DraftRecord = Map<String, dynamic>;
 const draftSyncConflictMessage =
     'Не удалось сохранить изменения на сервере. Данные и фото сохранены на этом устройстве. Переснимать фото не нужно.';
 
-Object? _canonical(Object? value) {
-  if (value is num && value.isFinite && value == value.roundToDouble()) {
-    return value.toInt();
-  }
+Object? _stableValue(Object? value, {bool position = false}) {
   if (value is Map) {
-    final keys = value.keys.map((key) => key.toString()).toList()..sort();
-    return {for (final key in keys) key: _canonical(value[key])};
+    if (position && value['latitude'] is num && value['longitude'] is num) {
+      // Measurement flags/timestamps differ between browser/geolocator versions.
+      // The actual recorded coordinates must still match exactly.
+      return {'latitude': value['latitude'], 'longitude': value['longitude']};
+    }
+    return {
+      for (final key in value.keys)
+        if (value[key] != null)
+          key: _stableValue(
+            value[key],
+            position:
+                key.toString().endsWith('Position') ||
+                (position && value[key] is Map),
+          ),
+    };
   }
-  if (value is List) return value.map(_canonical).toList();
+  if (value is List) return value.map((v) => _stableValue(v)).toList();
   return value;
 }
 
-bool _sameForm(Map a, Map b) {
-  Map form(Map input) => {...input}
-    ..remove('remoteVersion')
-    ..remove('screen')
-    ..remove('correctionReturnStep');
-  return jsonEncode(_canonical(form(a))) == jsonEncode(_canonical(form(b)));
+bool _equal(Object? a, Object? b) {
+  if (a is num && b is num) return a == b;
+  if (a is Map && b is Map) {
+    return a.length == b.length &&
+        a.keys.every((k) => b.containsKey(k) && _equal(a[k], b[k]));
+  }
+  if (a is List && b is List) {
+    return a.length == b.length &&
+        List.generate(a.length, (i) => i).every((i) => _equal(a[i], b[i]));
+  }
+  return a == b;
 }
+
+Map _form(Map input, {bool navigation = true}) {
+  final fields = {...input}..remove('remoteVersion');
+  if (!navigation) {
+    fields
+      ..remove('screen')
+      ..remove('correctionReturnStep');
+  }
+  return {
+    for (final e in fields.entries)
+      if (e.value != null)
+        e.key: _stableValue(
+          e.value,
+          position:
+              e.key.toString().endsWith('Position') ||
+              e.key == 'packageDocumentPositions',
+        ),
+  };
+}
+
+bool _sameForm(Map a, Map b) =>
+    _equal(_form(a, navigation: false), _form(b, navigation: false));
 
 /// Recover a lost acknowledgement only when every remote field/file is known.
 /// A different form or unknown photo remains a conflict; never overwrite it.
@@ -40,6 +76,7 @@ Future<DraftRecord> recoverDraftWrite({
   required Map<String, String> knownPhotoChecksums,
   DraftRecord? knownFields,
   String? photoType,
+  void Function(String? reason)? onMismatch,
 }) async {
   final conflict = ApiException(409, draftSyncConflictMessage);
   bool compatible(DraftRecord row) {
@@ -67,18 +104,41 @@ Future<DraftRecord> recoverDraftWrite({
     return true;
   }
 
-  bool applied(DraftRecord row) =>
-      compatible(row) &&
-      jsonEncode(
-            _canonical({...row['fields'] as Map}..remove('remoteVersion')),
-          ) ==
-          jsonEncode(_canonical({...fields}..remove('remoteVersion'))) &&
-      (photoType == null ||
-          ((row['files'] as Map)[photoType] as Map?)?['checksum'] ==
-              photoChecksums[photoType]);
+  bool applied(DraftRecord row) {
+    if (!compatible(row)) {
+      onMismatch?.call(
+        row['id'] != id
+            ? 'row_id'
+            : row['userId'] != owner
+            ? 'row_author'
+            : row['organizationId'] != organizationId
+            ? 'row_org'
+            : 'row_version_or_files',
+      );
+      return false;
+    }
+    if (!_equal(_form(row['fields'] as Map), _form(fields))) {
+      final a = _form(row['fields'] as Map), b = _form(fields);
+      final changed = {
+        ...a.keys,
+        ...b.keys,
+      }.where((k) => !_equal(a[k], b[k])).take(2).join('.');
+      onMismatch?.call('fields.$changed');
+      return false;
+    }
+    if (photoType != null &&
+        ((row['files'] as Map)[photoType] as Map?)?['checksum'] !=
+            photoChecksums[photoType]) {
+      onMismatch?.call('photo_checksum');
+      return false;
+    }
+    return true;
+  }
+
   try {
     final row = await write(version);
     if (!applied(row)) throw conflict;
+    onMismatch?.call(null);
     return row;
   } catch (error, stack) {
     if (error is ApiException &&
@@ -94,7 +154,10 @@ Future<DraftRecord> recoverDraftWrite({
       Error.throwWithStackTrace(error, stack);
     }
     if (!compatible(remote)) Error.throwWithStackTrace(error, stack);
-    if (applied(remote)) return remote;
+    if (applied(remote)) {
+      onMismatch?.call(null);
+      return remote;
+    }
     // Rebase once only if the form is still exactly our acknowledged base.
     final unchangedBase =
         knownFields != null && _sameForm(remote['fields'] as Map, knownFields);
@@ -107,6 +170,7 @@ Future<DraftRecord> recoverDraftWrite({
     }
     final retried = await write((remote['version'] as num).toInt());
     if (!applied(retried)) throw conflict;
+    onMismatch?.call(null);
     return retried;
   }
 }

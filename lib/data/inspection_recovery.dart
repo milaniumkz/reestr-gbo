@@ -7,7 +7,9 @@ class InspectionRecoverySnapshot {
     required this.files,
     this.serverSynced = false,
     this.acknowledgedFields,
+    this.pendingPhotos = const {},
   });
+  final Map<String, InspectionPendingPhoto> pendingPhotos;
   final bool serverSynced;
   final Map<String, dynamic>? acknowledgedFields;
   final Map<String, dynamic> fields;
@@ -32,4 +34,10 @@ class InspectionRecoveryDraft {
   final String id;
   final Map<String, dynamic> fields;
   final String savedAt;
+}
+
+class InspectionPendingPhoto {
+  const InspectionPendingPhoto({required this.name, required this.bytes});
+  final String name;
+  final List<int> bytes;
 }

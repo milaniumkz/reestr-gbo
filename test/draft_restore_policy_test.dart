@@ -65,21 +65,24 @@ void main() {
       );
     },
   );
-  test('remote originals prevent treating the server record as blank', () {
-    final local = InspectionRecoverySnapshot(fields: base, files: {});
-    expect(
-      draftRestoreChoice(
-        local,
-        remote(
-          {'screen': 15},
-          files: {
-            'primary_tech': {'checksum': 'remote'},
-          },
+  test(
+    'remote originals are retained and downloaded during an additive merge',
+    () {
+      final local = InspectionRecoverySnapshot(fields: base, files: {});
+      expect(
+        draftRestoreChoice(
+          local,
+          remote(
+            {'screen': 15},
+            files: {
+              'primary_tech': {'checksum': 'remote'},
+            },
+          ),
         ),
-      ),
-      DraftRestoreChoice.conflict,
-    );
-  });
+        DraftRestoreChoice.merge,
+      );
+    },
+  );
   test(
     'same fields do not authorize overwriting an unknown remote original',
     () {
@@ -107,7 +110,59 @@ void main() {
     final local = InspectionRecoverySnapshot(fields: base, files: {});
     expect(
       draftRestoreChoice(local, remote({'screen': 17, 'cylinderVolume': '93'})),
-      DraftRestoreChoice.conflict,
+      DraftRestoreChoice.merge,
     );
   });
+  test(
+    '100 legacy checkpoints merge unsent fields without deleting server data',
+    () {
+      for (var n = 0; n < 100; n++) {
+        final local = InspectionRecoverySnapshot(
+          fields: {
+            ...base,
+            'remoteVersion': 0,
+            'ownerName': 'OWNER $n',
+            'vehicleVin': '',
+            'inspectionPosition': null,
+          },
+          files: {
+            'primary_tech': [1, 2, 3],
+          },
+        );
+        final server = remote({
+          ...base,
+          'ownerName': '',
+          'vehicleVin': 'VIN $n',
+          'inspectionPosition': {'latitude': 51.1, 'longitude': 71.2},
+        }, files: {});
+        expect(draftRestoreChoice(local, server), DraftRestoreChoice.merge);
+        final merged = mergeDraftRecovery(local, server)!;
+        expect(merged.fields['ownerName'], 'OWNER $n');
+        expect(merged.fields['vehicleVin'], 'VIN $n');
+        expect(merged.files['primary_tech'], [1, 2, 3]);
+        expect(merged.fields['inspectionPosition'], {
+          'latitude': 51.1,
+          'longitude': 71.2,
+        });
+      }
+    },
+  );
+  test(
+    'acknowledged base preserves intentional clears and disjoint colleague edits',
+    () {
+      final local = InspectionRecoverySnapshot(
+        fields: {...base, 'ownerAddress': '', 'vehicleVin': ''},
+        files: {},
+        acknowledgedFields: {...base, 'ownerAddress': 'OLD', 'vehicleVin': ''},
+      );
+      final server = remote({
+        ...base,
+        'ownerAddress': 'OLD',
+        'vehicleVin': 'COLLEAGUE VIN',
+      });
+      final merged = mergeDraftRecovery(local, server)!;
+      expect(merged.fields['ownerAddress'], '');
+      expect(merged.fields['vehicleVin'], 'COLLEAGUE VIN');
+    },
+  );
 }
