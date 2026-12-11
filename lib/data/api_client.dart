@@ -63,7 +63,7 @@ class ApiClient {
         },
         body: jsonEncode(body),
       );
-      response = await (path == '/auth/login'
+      response = await ((path == '/auth/login' || path == '/auth/refresh')
           ? pending.timeout(const Duration(seconds: 25))
           : pending);
     } on http.ClientException {
