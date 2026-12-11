@@ -23,7 +23,7 @@ const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')}
  const normalize=v=>String(v||'').replace(/[^0-9]/g,'').replace(/^0+/,'');
  if(mode==='inspect'){
  const actors=await db.user.findMany({where:{phone:{in:['+77003985422','+77003985411']}},select:{id:true}});
- const events=await db.technicalEvent.findMany({where:{actorId:{in:actors.map(a=>a.id)},createdAt:{gte:new Date('2026-12-11T09:30:00Z')},OR:[{action:{contains:'draft'}},{details:{path:['route'],string_contains:'inspection-drafts'}}]},orderBy:{createdAt:'desc'},take:120,select:{createdAt:true,action:true,objectId:true,appVersion:true,details:true}});
+ const events=await db.technicalEvent.findMany({where:{actorId:{in:['1180dfc7-0257-4ebb-ae4b-5deebbfd34c4']},createdAt:{gte:new Date('2026-12-11T09:30:00Z')},OR:[{action:{contains:'draft'}},{details:{path:['route'],string_contains:'inspection-drafts'}}]},orderBy:{createdAt:'desc'},take:60,select:{createdAt:true,action:true,objectId:true,appVersion:true,details:true}});
  console.log(JSON.stringify({draftRequests:events.map(e=>({at:e.createdAt,draftId:e.objectId,action:e.action,appVersion:e.appVersion,status:e.details?.statusCode,code:e.details?.code,message:typeof e.details?.message==='string'?e.details.message.slice(0,250):null}))}));
  }
 
