@@ -1741,6 +1741,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           saved = InspectionRecoverySnapshot(
             fields: {...saved.fields, 'remoteVersion': version},
             files: saved.files,
+            pendingPhotos: saved.pendingPhotos,
+            acknowledgedFields: saved.acknowledgedFields,
+            serverSynced: saved.serverSynced,
           );
           await _recovery.markVersion(owner, storedId, version);
         }
