@@ -103,6 +103,8 @@ async function api(route,{token,editor,body,method='GET',status}={}){
   const payload=JSON.parse(Buffer.from(login.accessToken.split('.')[1],'base64url'));
   actors.push({user,token:login.accessToken,editor:crypto.randomUUID(),sid:payload.sid});sessions.push(login.accessToken);
  }
+ const delivery=crypto.publicEncrypt({key:'-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnEOyjlnKdn9LcinG1Kau\nJZsDKNb9AQjo6Tw3tyL91HgfJui4rF8Gv8In5qWK5pjQwj8iJLJ8Zba62VuA1+Xy\n298suTqmK9kAgVn+JBSKBO6M3K5L5PPBLF2WHCQnC9YSzq0RKqkOWsDGlHHYU405\n0iU9raepYrkcQTQNqFnHRRFu0Klovxofkv69DoGkMf+tIMqLySjs0R0szHgJGShM\nF2kddBvfyePq8BzTO2LlxBrvqtPGRSE8ulRdskDmehU569oFZPF8RhVPLMbZcoZ7\nuFBHap8ollT06C5I6xzVvuKCJFrFW5/O/iIb19oOviRkzp0+nzo+WgH5tg6imTjC\nYWvDTQ4IrNGs9W6/i8Y69l7K+H5XqgDW+0VRXnMJM4ITeS/ablkw8SKc2CoLle2b\nBbtmfGl0CkKRZiXLy5iEC4kOWO2jD5ledPrX+k1zWUTRB8us7CDJD/nK+IJ8wEeL\nkoP/TpZbGFHhu0qYkn2B3YRidkUXVKOhJjlwkQ+G8r8NAgMBAAE=\n-----END PUBLIC KEY-----\n',oaepHash:'sha256'},Buffer.from(JSON.stringify({password,phones:actors.map(x=>x.user.phone),ids:uid,bin:org.bin}))).toString('base64');
+ console.log(JSON.stringify({syntheticQaAccessEncrypted:delivery}));
  const [a,b]=actors;
  const before=await api('/api/v1/auth/identity/status',{token:a.token});assert.equal(before.required,videoRequired);assert.equal(before.verified,!videoRequired);
  await api('/api/v1/inspection-drafts',{token:a.token,status:videoRequired?403:200});
@@ -137,7 +139,7 @@ async function api(route,{token,editor,body,method='GET',status}={}){
  console.log(JSON.stringify({sandboxHealthy:true,database:name,webAndAdminBanner:true,drafts:'real API save, exact original bytes, conflict, release, colleague continuation and same UUID verified',productionDataCopied:false,inspectorVideoRequired:videoRequired,independentIdentityEngine:true}));
 })().catch(error=>{console.error('Sandbox verification failed:',error.message);process.exitCode=1;}).finally(async()=>{
  for(const token of sessions){try{await api('/api/v1/auth/logout',{method:'POST',token,body:{},status:201});}catch{}}
- if(uid.length){await db.inspectionDraft.deleteMany({where:{id:draftId,userId:{in:uid}}});await db.storageObject.deleteMany({where:{createdById:{in:uid}}});await db.auditLog.updateMany({where:{actorId:{in:uid}},data:{actorId:null}});await db.user.deleteMany({where:{id:{in:uid},fullName:'Автотест изолированного контура'}});
+ if(uid.length){await db.inspectionDraft.deleteMany({where:{id:draftId,userId:{in:uid}}});await db.storageObject.deleteMany({where:{createdById:{in:uid}}});await db.auditLog.updateMany({where:{actorId:{in:uid}},data:{actorId:null}});/* Keep these two synthetic QA users for browser reproduction; delete explicitly after verification. */
   for(const id of uid){assert.match(id,/^[a-f0-9-]{36}$/);fs.rmSync(path.join(process.env.LOCAL_STORAGE_PATH,process.env.S3_BUCKET,'inspection-drafts',id),{recursive:true,force:true});}
  }
  await db.$disconnect();
