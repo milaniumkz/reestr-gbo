@@ -19,6 +19,8 @@ external JSPromise<JSAny?> _markVersion(
   JSString owner,
   JSString id,
   JSNumber version,
+  JSString? fields,
+  JSString? files,
 );
 @JS('ersiInspectionRecovery.clear')
 external JSPromise<JSAny?> _clear(JSString owner, [JSString? id]);
@@ -26,8 +28,25 @@ external JSPromise<JSAny?> _clear(JSString owner, [JSString? id]);
 class InspectionRecoveryStore {
   final _versions = Expando<int>();
   int _nextVersion = 0;
-  Future<void> markVersion(String owner, String id, int version) async {
-    await _markVersion(owner.toJS, id.toJS, version.toJS).toDart;
+  Future<void> markVersion(
+    String owner,
+    String id,
+    int version, {
+    Map<String, dynamic>? fields,
+    Map<String, List<int>>? files,
+  }) async {
+    await _markVersion(
+      owner.toJS,
+      id.toJS,
+      version.toJS,
+      fields == null ? null : jsonEncode(fields).toJS,
+      files == null
+          ? null
+          : jsonEncode({
+              for (final e in files.entries)
+                e.key: _versions[e.value] ??= ++_nextVersion,
+            }).toJS,
+    ).toDart;
   }
 
   Future<List<InspectionRecoveryDraft>> list(String owner) async => [
@@ -65,7 +84,23 @@ class InspectionRecoveryStore {
           .getProperty<JSUint8Array>('bytes'.toJS)
           .toDart;
     }
-    return InspectionRecoverySnapshot(fields: fields, files: files);
+    return InspectionRecoverySnapshot(
+      fields: fields,
+      files: files,
+      acknowledgedFields:
+          result.getProperty<JSString?>('acknowledgedFields'.toJS) == null
+          ? null
+          : Map<String, dynamic>.from(
+              jsonDecode(
+                    result
+                        .getProperty<JSString>('acknowledgedFields'.toJS)
+                        .toDart,
+                  )
+                  as Map,
+            ),
+      serverSynced:
+          result.getProperty<JSBoolean?>('serverSynced'.toJS)?.toDart == true,
+    );
   }
 
   Future<void> save(String owner, InspectionRecoverySnapshot snapshot) async {

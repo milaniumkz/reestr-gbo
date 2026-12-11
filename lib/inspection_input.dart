@@ -6,9 +6,17 @@ class InspectionInputScope extends InheritedWidget {
   const InspectionInputScope({
     super.key,
     required this.enabled,
+    this.onCompleted,
     required super.child,
   });
   final bool enabled;
+  final VoidCallback? onCompleted;
+  static VoidCallback? completionOf(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<InspectionInputScope>();
+    return scope?.enabled == true ? scope?.onCompleted : null;
+  }
+
   static bool enabledOf(BuildContext context) =>
       context
           .dependOnInheritedWidgetOfExactType<InspectionInputScope>()

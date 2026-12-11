@@ -1,3 +1,4 @@
+import 'data/draft_restore_policy.dart';
 import 'platform/draft_exit.dart';
 import 'platform/inspection_navigation.dart';
 import 'data/draft_transport_retry.dart';
@@ -552,6 +553,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _draftReleases = <String, Future<void>>{};
   String? _activeEditingDraftId;
   Timer? _draftLeaseTimer;
+  Timer? _draftRetryTimer;
+  int _draftRetryAttempt = 0;
 
   void _ensureDraftToken(String owner, String id) {
     final token =
@@ -579,10 +582,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             mounted &&
             _activeEditingDraftId == id) {
           _draftLeaseTimer?.cancel();
-          setState(() {
+          if (error.code == 'DRAFT_LEASE_REQUIRED') {
+            _scheduleDraftRetry(owner, id, reclaim: true);
+          } else {
             _draftConflict = true;
-            apiState = error.message;
-          });
+            super.setState(() => apiState = error.message);
+          }
         }
       }
     });
@@ -641,11 +646,37 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _restoreDraftAfterPageReturn() async {
-    if (_openingDraft) return;
+    final owner = currentUser?.id, id = _localDraftId;
+    if (_openingDraft || owner == null || id == null) return;
     _openingDraft = true;
     try {
       await _remoteDraftQueue;
-      await _restoreInspectionRecovery(draftId: _localDraftId);
+      if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
+      _ensureDraftToken(owner, id);
+      await repositories.inspections.claimDraft(id);
+      if (!mounted || currentUser?.id != owner || _localDraftId != id) return;
+      _startDraftLease(owner, id);
+      _draftConflict = false;
+      // BFCache preserves the live form. Reacquire only its lease; never reload
+      // fields/photos from a potentially older checkpoint over the user's work.
+      await _persistInspectionRecovery(
+        immediateRemote: true,
+        retryRemote: true,
+      );
+    } catch (error) {
+      if (mounted && currentUser?.id == owner && _localDraftId == id) {
+        _releasedDraftIds.remove(id);
+        if (isDraftTransportFailure(error) ||
+            (error is ApiException && error.code == 'DRAFT_LEASE_REQUIRED')) {
+          _scheduleDraftRetry(owner, id, reclaim: true);
+        } else {
+          super.setState(
+            () => apiState = error is ApiException
+                ? error.message
+                : draftSyncConflictMessage,
+          );
+        }
+      }
     } finally {
       _openingDraft = false;
     }
@@ -873,6 +904,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _remoteDraftTimer?.cancel();
     _qualityQueueTimer?.cancel();
     _draftLeaseTimer?.cancel();
+    _draftRetryTimer?.cancel();
     repositories.onSessionInvalidated = null;
     configureWebUpdates(null);
     configureDraftPageLifecycle(null);
@@ -956,6 +988,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _inspectionIntent++;
     clearActiveInspectionDraft();
     _remoteDraftTimer?.cancel();
+    _draftRetryTimer?.cancel();
     _recoveryTimer?.cancel();
     _localDraftId = null;
     _savedDrafts = [];
@@ -1079,6 +1112,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _localDraftId ??= newInspectionDraftId();
     if (screen >= 15 && screen <= 23) _lastDraftStep = screen;
     final owner = currentUser!.id;
+    if (screen >= 15 && screen <= 23) {
+      setActiveInspectionDraft(owner, _localDraftId!);
+    }
     final snapshot = _inspectionRecoverySnapshot();
     final id = _localDraftId!;
     _snapshotGenerations[snapshot] = _draftGenerations[id] =
@@ -1091,14 +1127,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!mounted || currentUser?.id != owner) return;
       _remoteDraftTimer?.cancel();
       if (kIsWeb) {
-        if (immediateRemote || screen < 15 || screen > 23) {
-          _queueDraftSync(owner, snapshot, retry: retryRemote);
-        } else {
-          _remoteDraftTimer = Timer(
-            const Duration(seconds: 2),
-            () => _queueDraftSync(owner, snapshot),
-          );
-        }
+        _queueDraftSync(owner, snapshot, retry: retryRemote);
       }
       if (screen < 15 || screen > 23) unawaited(_loadSavedDrafts());
     } catch (_) {
@@ -1120,6 +1149,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _fullySyncedDraftIds = <String>{};
   final _draftGenerations = <String, int>{};
   final _snapshotGenerations = Expando<int>();
+  final _queuedDraftGenerations = <String, int>{};
 
   void _queueDraftSync(
     String owner,
@@ -1132,7 +1162,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _releasedDraftIds.contains(snapshot.fields["localDraftId"])) {
       return;
     }
+    final queuedId = snapshot.fields['localDraftId'] as String?;
+    final generation = _snapshotGenerations[snapshot] ??=
+        _draftGenerations[queuedId] ?? 0;
+    if (queuedId != null) _queuedDraftGenerations[queuedId] = generation;
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
+      // Coalesce queued edits during slow uploads/outages. The last full
+      // snapshot includes all fields and originals; do not replay old forms.
+      if (queuedId != null &&
+          generation < (_queuedDraftGenerations[queuedId] ?? 0)) {
+        return;
+      }
       if (!mounted || currentUser?.id != owner || (_draftConflict && !retry)) {
         return;
       }
@@ -1238,13 +1278,21 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           );
         }
         if (mounted && currentUser?.id == owner) {
-          await _recovery.markVersion(owner, id, version);
+          await _recovery.markVersion(
+            owner,
+            id,
+            version,
+            fields: snapshot.fields,
+            files: snapshot.files,
+          );
+          _draftRetryAttempt = 0;
+          _draftRetryTimer?.cancel();
           if (_localDraftId == id) _draftConflict = false;
           final previousError = _draftSyncErrors.remove(id);
           if (_localDraftId == id &&
               previousError != null &&
               apiState == previousError) {
-            setState(() => apiState = '');
+            super.setState(() => apiState = '');
           }
           if (_snapshotGenerations[snapshot] == _draftGenerations[id]) {
             _fullySyncedDraftIds.add(id);
@@ -1261,12 +1309,67 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
                     : error.message)
               : 'Черновик сохранён на телефоне. Пока не удалось сохранить его на сервере.';
           _draftSyncErrors[id] = message;
-          setState(() => apiState = message);
-          if (error is ApiException && error.statusCode == 409) {
-            _draftConflict = true;
+          final transient = isDraftTransportFailure(error);
+          final expiredLease =
+              error is ApiException && error.code == 'DRAFT_LEASE_REQUIRED';
+          if (transient || expiredLease) {
+            _scheduleDraftRetry(owner, id, reclaim: expiredLease);
+          } else {
+            super.setState(() => apiState = message);
+            if (error is ApiException && error.statusCode == 409) {
+              _draftConflict = true;
+            }
           }
         }
       }
+    });
+  }
+
+  void _scheduleDraftRetry(String owner, String id, {bool reclaim = false}) {
+    _draftRetryTimer?.cancel();
+    final seconds = [3, 8, 15, 30][_draftRetryAttempt.clamp(0, 3)];
+    _draftRetryAttempt++;
+    _draftRetryTimer = Timer(Duration(seconds: seconds), () async {
+      if (!mounted ||
+          currentUser?.id != owner ||
+          _localDraftId != id ||
+          !_canRecover ||
+          screen < 15 ||
+          screen > 23 ||
+          _releasedDraftIds.contains(id) ||
+          _finishedDraftIds.contains(id)) {
+        return;
+      }
+      if (_capturingPhoto || _checkingSelectedFile || _openingDraft) {
+        _scheduleDraftRetry(owner, id, reclaim: reclaim);
+        return;
+      }
+      if (reclaim) {
+        try {
+          // Claim respects another editor's lease. Never replace the form.
+          await repositories.inspections.claimDraft(id);
+          if (!mounted || currentUser?.id != owner || _localDraftId != id) {
+            return;
+          }
+          _startDraftLease(owner, id);
+        } catch (error) {
+          if (isDraftTransportFailure(error)) {
+            _scheduleDraftRetry(owner, id, reclaim: true);
+          } else if (mounted && _localDraftId == id) {
+            _draftConflict = true;
+            super.setState(
+              () => apiState = error is ApiException
+                  ? error.message
+                  : draftSyncConflictMessage,
+            );
+          }
+          return;
+        }
+      }
+      await _persistInspectionRecovery(
+        immediateRemote: true,
+        retryRemote: true,
+      );
     });
   }
 
@@ -1378,9 +1481,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           record['files'] as Map? ?? {},
         );
         _draftFieldJson[draft.id] = jsonEncode(record['fields']);
-        final localVersion =
-            (local?.fields['remoteVersion'] as num?)?.toInt() ?? 0;
-        if (local == null || version > localVersion) {
+        final choice = draftRestoreChoice(local, record);
+        if (choice == DraftRestoreChoice.conflict) {
+          throw StateError(
+            'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
+          );
+        }
+        if (choice == DraftRestoreChoice.local && local != null) {
+          await _recovery.markVersion(owner, draft.id, version);
+          _draftVersions[draft.id] = version;
+        }
+        if (choice == DraftRestoreChoice.server) {
           final fields = Map<String, dynamic>.from(record['fields'] as Map)
             ..['remoteVersion'] = version;
           _restoreStagedPhotoNames(
@@ -1403,6 +1514,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           await _recovery.save(
             owner,
             InspectionRecoverySnapshot(fields: fields, files: files),
+          );
+          await _recovery.markVersion(
+            owner,
+            draft.id,
+            version,
+            fields: fields,
+            files: files,
           );
           _draftVersions[draft.id] = version;
           _draftFiles[draft.id] = Map<String, dynamic>.from(
@@ -1575,7 +1693,20 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         );
         _draftFieldJson[storedId] = jsonEncode(record['fields']);
         final version = (record['version'] as num).toInt();
-        if (version > ((saved.fields['remoteVersion'] as num?)?.toInt() ?? 0)) {
+        final choice = draftRestoreChoice(saved, record);
+        if (choice == DraftRestoreChoice.conflict) {
+          throw StateError(
+            'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
+          );
+        }
+        if (choice == DraftRestoreChoice.local) {
+          saved = InspectionRecoverySnapshot(
+            fields: {...saved.fields, 'remoteVersion': version},
+            files: saved.files,
+          );
+          await _recovery.markVersion(owner, storedId, version);
+        }
+        if (choice == DraftRestoreChoice.server) {
           final files = <String, List<int>>{};
           for (final type in (record['files'] as Map? ?? {}).keys) {
             if (type != 'applicant_questionnaire') {
@@ -1599,6 +1730,13 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           );
           saved = InspectionRecoverySnapshot(fields: fields, files: files);
           await _recovery.save(owner, saved);
+          await _recovery.markVersion(
+            owner,
+            storedId,
+            version,
+            fields: fields,
+            files: files,
+          );
         }
         _startDraftLease(owner, storedId);
       }
@@ -3317,6 +3455,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             'Контроль качества: $label — ${checked['moderationReason'] ?? 'Требуется ручная проверка'}';
       }
     } catch (error) {
+      if (isDraftTransportFailure(error) && _canRecover) {
+        // Accept the original into the local outbox. The same guarded server
+        // upload/moderation runs on background retry before final submission.
+        // A network outage must never ask the inspector to retake a good shot.
+        return;
+      }
       final message = _uploadErrorText(error);
       final detail = message.startsWith('Ошибка:')
           ? message
@@ -4909,6 +5053,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
                       key: ValueKey('ersi-screen-$screen'),
                       child: InspectionInputScope(
                         enabled: screen >= 15 && screen <= 23,
+                        onCompleted: () => unawaited(
+                          _persistInspectionRecovery(immediateRemote: true),
+                        ),
                         child: PhotoRotationScope(
                           busy: qualityBusy,
                           onRotate: _ownsQualityReview
@@ -11740,11 +11887,16 @@ class _Input extends StatefulWidget {
 
 class _InputState extends State<_Input> {
   late final TextEditingController _controller;
+  final _focus = FocusNode();
+  VoidCallback? _onCompleted;
 
   @override
   void initState() {
     super.initState();
     _controller = TextEditingController(text: widget.value);
+    _focus.addListener(() {
+      if (!_focus.hasFocus) _onCompleted?.call();
+    });
   }
 
   @override
@@ -11760,12 +11912,15 @@ class _InputState extends State<_Input> {
 
   @override
   void dispose() {
+    _onCompleted = null;
+    _focus.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    _onCompleted = InspectionInputScope.completionOf(context);
     final inspectionText =
         InspectionInputScope.enabledOf(context) &&
         !widget.obscureText &&
@@ -11781,6 +11936,8 @@ class _InputState extends State<_Input> {
       padding: const EdgeInsets.only(bottom: 12),
       child: TextFormField(
         controller: _controller,
+        focusNode: _focus,
+        onFieldSubmitted: (_) => _onCompleted?.call(),
         autofillHints: const [],
         enableSuggestions: false,
         readOnly: widget.readOnly,

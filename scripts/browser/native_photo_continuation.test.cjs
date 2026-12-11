@@ -92,10 +92,11 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
   console.log('PASS 3 x 12MP native camera originals: current step retained, no reload/home navigation, exact original bytes, one upload per photo, bounded display surfaces, same draft');
   await until(()=>rows.get(id).fields.screen===21);
   // Recovery after an explicit browser reload keeps all three accepted originals.
+  await page.evaluate(()=>sessionStorage.removeItem('ersi.active-inspection.v1'));
   await page.reload();await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
   await until(async()=>{const r=await page.evaluate(({owner,id})=>window.ersiInspectionRecovery.read(owner,id),{owner,id});return r&&r.files.length===3});
   await page.waitForFunction(()=>window.ersiWebPushAvailable===true);await page.waitForTimeout(300);
   assert.equal(uploads.size,3);for(const n of uploads.values())assert.equal(n,1);
-  console.log('PASS explicit reload recovers the same draft and accepted originals without duplicate uploads');
+  console.log('PASS browser restoration without the tab pointer recovers the same draft and accepted originals without duplicate uploads');
  }catch(e){console.error('BODY',await page.locator('body').innerText());await page.screenshot({path:'/tmp/camera-native-failure.png'});throw e;}finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

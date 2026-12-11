@@ -22,6 +22,30 @@ const {chromium}=require('playwright'),fs=require('node:fs'),assert=require('nod
  await p.evaluate(async()=>window.ersiInspectionRecovery.save('a',JSON.stringify({localDraftId:'first',ownerName:'FIRST'}),[{type:'primary_tech',bytes:new Uint8Array([1,2,3]),version:1}]));
  assert.deepEqual(await p.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('a','first')).files[0].bytes)),[1,2,3]);await other.close();
  console.log('PASS another tab cannot cause stale binary-version reuse');
+ const checkpoint=await p.evaluate(async()=>{
+  const store=window.ersiInspectionRecovery;
+  const first=JSON.stringify({localDraftId:'first',ownerName:'ACKNOWLEDGED',remoteVersion:1});
+  const second=JSON.stringify({localDraftId:'first',ownerName:'NEWER UNSENT EDIT',remoteVersion:1});
+  await store.save('a',first,[]);
+  await store.save('a',second,[]);
+  await store.markVersion('a','first',2,first);
+  const pending=await store.read('a','first');
+  await store.markVersion('a','first',3,second);
+  const synced=await store.read('a','first');
+  return {pending:{name:JSON.parse(pending.fields).ownerName,synced:pending.serverSynced,base:JSON.parse(pending.acknowledgedFields).ownerName},synced:synced.serverSynced};
+ });
+ assert.deepEqual(checkpoint,{pending:{name:'NEWER UNSENT EDIT',synced:false,base:'ACKNOWLEDGED'},synced:true});
+ console.log('PASS an old server reply cannot acknowledge newer local edits; exact acknowledgements preserve their base');
+ const photoAck=await p.evaluate(async()=>{
+  const s=window.ersiInspectionRecovery,f=JSON.stringify({localDraftId:'first',ownerName:'PHOTO'});
+  await s.save('a',f,[{type:'primary_tech',bytes:new Uint8Array([1]),version:10}]);
+  await s.save('a',f,[{type:'primary_tech',bytes:new Uint8Array([2]),version:11}]);
+  await s.markVersion('a','first',4,f,JSON.stringify({primary_tech:10}));
+  return (await s.read('a','first')).serverSynced;
+ });
+ assert.equal(photoAck,false);
+ console.log('PASS an old photo reply cannot acknowledge a retaken original with the same filename');
+
  await p.evaluate(async()=>await window.ersiInspectionRecovery.clear('a','first'));
  assert.deepEqual(await p.evaluate(async()=>(await window.ersiInspectionRecovery.list('a')).map(d=>d.id)),['second']);
  await p.reload();await p.addScriptTag({content:code});
