@@ -1,6 +1,13 @@
 import '../data/inspection_recovery.dart';
 
 class InspectionRecoveryStore {
+  Future<void> stashPhoto(
+    String owner,
+    String id,
+    String type,
+    String name,
+    List<int> bytes,
+  ) async {}
   Future<InspectionRecoverySnapshot?> read(String owner) async => null;
   Future<void> save(String owner, InspectionRecoverySnapshot snapshot) async {}
   Future<void> markVersion(

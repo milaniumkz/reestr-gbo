@@ -22,12 +22,39 @@ external JSPromise<JSAny?> _markVersion(
   JSString? fields,
   JSString? files,
 );
+@JS('ersiInspectionRecovery.stashPhoto')
+external JSPromise<JSAny?> _stashPhoto(
+  JSString owner,
+  JSString id,
+  JSString type,
+  JSString name,
+  JSUint8Array bytes,
+  JSNumber version,
+);
 @JS('ersiInspectionRecovery.clear')
 external JSPromise<JSAny?> _clear(JSString owner, [JSString? id]);
 
 class InspectionRecoveryStore {
   final _versions = Expando<int>();
   int _nextVersion = 0;
+  Future<void> stashPhoto(
+    String owner,
+    String id,
+    String type,
+    String name,
+    List<int> bytes,
+  ) async {
+    final original = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    await _stashPhoto(
+      owner.toJS,
+      id.toJS,
+      type.toJS,
+      name.toJS,
+      original.toJS,
+      (_versions[bytes] ??= ++_nextVersion).toJS,
+    ).toDart;
+  }
+
   Future<void> markVersion(
     String owner,
     String id,
@@ -87,6 +114,19 @@ class InspectionRecoveryStore {
     return InspectionRecoverySnapshot(
       fields: fields,
       files: files,
+      pendingPhotos: {
+        for (final photo
+            in (result
+                    .getProperty<JSArray<JSObject>?>('pendingPhotos'.toJS)
+                    ?.toDart ??
+                <JSObject>[]))
+          photo
+              .getProperty<JSString>('type'.toJS)
+              .toDart: InspectionPendingPhoto(
+            name: photo.getProperty<JSString>('name'.toJS).toDart,
+            bytes: photo.getProperty<JSUint8Array>('bytes'.toJS).toDart,
+          ),
+      },
       acknowledgedFields:
           result.getProperty<JSString?>('acknowledgedFields'.toJS) == null
           ? null
