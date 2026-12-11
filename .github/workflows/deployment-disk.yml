@@ -24,6 +24,23 @@ jobs:
           ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${DEPLOY_USER:-root}@${DEPLOY_HOST}" 'bash -s' <<'REMOTE'
           set -euo pipefail
           df -h /
+          du -sh /opt/reestr/backups /opt/reestr/storage /opt/reestr/app/build/web /tmp /var/lib/postgresql
+          python3 - <<'PRUNE'
+          import json,re,shutil
+          from pathlib import Path
+          root=Path('/opt/reestr/backups')
+          active=[Path(p).resolve() for p in ['/opt/reestr/app','/opt/reestr/current','/opt/reestr/app/backend/dist','/opt/reestr/app/backend/node_modules','/opt/reestr/app/admin/.next','/opt/reestr/app/admin/node_modules','/opt/reestr/app/tech/.next','/opt/reestr/app/tech/node_modules']]
+          groups=[re.compile(r'web-\d{8}T\d{6}Z-[a-f0-9]+\.tar\.gz'),re.compile(r'backend-patch-\d{8}T\d{6}Z')]
+          removed=[]
+          for pattern in groups:
+              items=sorted((p for p in root.iterdir() if not p.is_symlink() and pattern.fullmatch(p.name)),key=lambda p:p.name,reverse=True)
+              for p in items[2:]:
+                  if any(p.resolve()==q or p.resolve() in q.parents for q in active):continue
+                  if p.is_dir():shutil.rmtree(p)
+                  else:p.unlink()
+                  removed.append(p.name)
+          print(json.dumps({'obsoleteGeneratedRollbacksRemoved':removed,'latestTwoPerArtifactTypeKept':True,'databaseAndStorageSnapshotsUntouched':True}))
+          PRUNE
           mapfile -t releases < <(find /opt/reestr/releases -mindepth 1 -maxdepth 1 -type d -printf "%f\n" | sort -r)
           printf 'Release directories: %s\n' "${#releases[@]}"
           current="$(readlink -f /opt/reestr/current)"
