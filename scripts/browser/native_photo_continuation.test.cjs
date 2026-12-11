@@ -6,7 +6,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  const context=await browser.newContext({viewport:{width:393,height:760}});
- const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0,photoOutageAttempts=0;
+ const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0,photoOutageAttempts=0,rejectFirstPhoto=true;
  await context.addInitScript(({owner,org})=>{
   for(const[k,v]of Object.entries({accessToken:'synthetic',refreshToken:'synthetic-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));
   localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));
@@ -28,6 +28,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    if(method==='PUT'){const b=req.postDataJSON();assert.equal(b.version,old?.version||0);value={id:key,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:b.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(key,value);}
    else if(type&&method==='GET')return route.fulfill({body:blobs.get(type),contentType:'application/octet-stream'});
    else if(type&&method==='POST'){
+    if(type==='primary_cylinder'&&rejectFirstPhoto){rejectFirstPhoto=false;return route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({message:'Synthetic review rejection for pending photo recovery'})})}
     if(type==='primary_tech'&&photoOutageAttempts++<7)return route.abort('failed');
     const raw=req.postDataBuffer(),boundary=req.headers()['content-type'].match(/boundary=(.*)/)[1],start=raw.indexOf(Buffer.from('filename=')),begin=raw.indexOf(Buffer.from('\r\n\r\n'),start)+4,end=raw.lastIndexOf(Buffer.from('\r\n--'+boundary)),bytes=Buffer.from(raw.subarray(begin,end));
     const version=Number(raw.toString('latin1').match(/name="version"\r\n\r\n(\d+)/)[1]);assert.equal(version,old.version);
@@ -57,7 +58,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
   page.on('framenavigated' ,f=>{if(f===page.mainFrame())navigations++});
   await page.goto(origin+'/');await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
   await page.evaluate(()=>Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (Linux; Android 10; SM-G960F) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36',configurable:true}));
-  const initialNavigations=navigations;
+  let initialNavigations=navigations;
   const slots=['primary_cylinder','primary_vehicle','primary_tech'];
   async function until(fn){for(let n=0;n<200;n++){if(await fn())return;await page.waitForTimeout(100)}throw Error('Timed out waiting for photo checkpoint');}
   for(let n=0;n<3;n++){
@@ -76,6 +77,20 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
    await page.getByText('ПРЕДПРОСМОТР ФОТО',{exact:true}).waitFor();
    await page.getByRole('button',{name:'ИСПОЛЬЗОВАТЬ ФОТО',exact:true}).click();
+   if(n===0){
+    await page.getByText(/Synthetic review rejection/i).first().waitFor();
+    const pending=await page.evaluate(async({owner,id})=>Array.from((await window.ersiInspectionRecovery.read(owner,id)).pendingPhotos[0].bytes),{owner,id});
+    assert.deepEqual(Buffer.from(pending),originals[0]);
+    await page.reload();await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
+    await page.evaluate(()=>Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (Linux; Android 10; SM-G960F) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36',configurable:true}));
+    initialNavigations=navigations;
+    await page.getByRole('button',{name:'СДЕЛАТЬ ФОТО',exact:true}).waitFor();
+    let reopened=false;const onChooser=()=>{reopened=true};page.on('filechooser',onChooser);
+    await page.getByRole('button',{name:'СДЕЛАТЬ ФОТО',exact:true}).click();
+    await page.getByText('ПРЕДПРОСМОТР ФОТО',{exact:true}).waitFor();page.off('filechooser',onChooser);assert.equal(reopened,false);
+    await page.getByRole('button',{name:'ИСПОЛЬЗОВАТЬ ФОТО',exact:true}).click();
+    console.log('PASS unconfirmed original survives reload and resumes preview without reopening the camera');
+   }
    await until(()=>blobs.has(slots[n]));
    await page.getByText('ПРЕДПРОСМОТР ФОТО',{exact:true}).waitFor({state:'detached'});
    await until(async()=>{const r=await page.evaluate(({owner,id})=>window.ersiInspectionRecovery.read(owner,id),{owner,id});return r&&r.files.some(f=>f.type===slots[n])});
