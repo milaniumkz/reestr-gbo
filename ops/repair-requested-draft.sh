@@ -19,11 +19,13 @@ const digest=row=>createHash('sha256').update(JSON.stringify({fields:row.fields,
 const check=ok=>{if(!ok)throw Error('Requested draft scope or version changed')};
 (async()=>{
  check(process.env.APP_ENVIRONMENT!=='sandbox');
- const rows=await db.inspectionDraft.findMany({where:{organizationId,fields:{path:['inspectionCertificateNumber'],equals:'11240'}},include:{editLease:{include:{session:{select:{revokedAt:true,expiresAt:true}},editor:{select:{isBlocked:true,mustChangePassword:true}}}}}});
+ const normalize=v=>String(v||'').replace(/[^0-9]/g,'').replace(/^0+/,'');
+ const candidates=await db.inspectionDraft.findMany({where:{},include:{editLease:{include:{session:{select:{revokedAt:true,expiresAt:true}},editor:{select:{isBlocked:true,mustChangePassword:true}}}}}});
+ const rows=candidates.filter(r=>normalize(r.fields.inspectionCertificateNumber)==='11240');
  console.log(JSON.stringify({matchingDrafts:rows.length}));
  for(const row of rows){
   const lease=row.editLease,linked=await db.inspection.findUnique({where:{id:row.fields.draftInspectionId||row.id},select:{id:true,status:true}});
-  console.log(JSON.stringify({draftId:row.id,version:row.version,updatedAt:row.updatedAt,step:row.fields.screen,fileCount:Object.keys(row.files).length,linked,lease:lease?{editorId:lease.userId,sessionId:lease.sessionId,expiresAt:lease.expiresAt,sessionRevoked:!!lease.session.revokedAt,sessionExpiresAt:lease.session.expiresAt,editorBlocked:lease.editor.isBlocked,editorMustChangePassword:lease.editor.mustChangePassword}:null}));
+  console.log(JSON.stringify({draftId:row.id,organizationId:row.organizationId,version:row.version,updatedAt:row.updatedAt,step:row.fields.screen,fileCount:Object.keys(row.files).length,linked,lease:lease?{editorId:lease.userId,sessionId:lease.sessionId,expiresAt:lease.expiresAt,sessionRevoked:!!lease.session.revokedAt,sessionExpiresAt:lease.session.expiresAt,editorBlocked:lease.editor.isBlocked,editorMustChangePassword:lease.editor.mustChangePassword}:null}));
   if(lease){const events=await db.technicalEvent.findMany({where:{sessionId:lease.sessionId,createdAt:{gte:new Date(Date.now()-30*60*1000)}},orderBy:{createdAt:'desc'},take:100,select:{createdAt:true,action:true,result:true,appVersion:true,details:true}});const counts={};for(const e of events){const d=e.details||{},key=[d.route||e.action,d.statusCode||0,e.appVersion||'unknown'].join('/');counts[key]=(counts[key]||0)+1;}console.log(JSON.stringify({recentRequestCounts:counts,latestRequestAt:events[0]?.createdAt}));}
  }
  if(mode==='release'){
