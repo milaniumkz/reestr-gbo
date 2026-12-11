@@ -39,7 +39,10 @@ still required. A failed connection does not require retaking an accepted photo.
 An acknowledgement applies only to the exact locally stored form that was sent.
 Its baseline is retained separately, so a reply for an earlier edit cannot mark
 newer input as synchronized. Recovery retains unacknowledged local data when the
-server still has that baseline or an empty initial record; genuinely divergent
+server still has that baseline or an initial record. Legacy checkpoints with
+non-overlapping fields are merged field by field (including nested document maps),
+retaining local originals and downloading additional server originals. The original
+recorded GPS point remains anchored to the inspection. Genuinely divergent
 versions are preserved instead of silently overwriting either copy.
 
 BFCache return reacquires the editor lease without restoring fields over the

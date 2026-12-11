@@ -56,9 +56,9 @@ try{
  const original=Buffer.from(await p.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=800;const x=c.getContext('2d');x.fillStyle='#eeeece';x.fillRect(0,0,1200,800);x.fillStyle='#303030';for(let y=30;y<750;y+=35)x.fillRect(30,y,900,5);return c.toDataURL('image/jpeg',.95).split(',')[1]}),'base64');
  await require('./seed_active_recovery.cjs')(p);
  await p.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify({localDraftId:arg.id,screen:20,organizationId:arg.org,ownerName:'FIRST DRAFT',inspectionCertificateNumber:'777',techPassportPhotoName:'original.jpg'}),[{type:'primary_tech',bytes:new Uint8Array(arg.bytes),version:1}]),{id:first,org,bytes:Array.from(original)});
- rows.set(first,{id:first,userId:'inspector-a',organizationId:org,version:2,fields:{localDraftId:first,organizationId:org,screen:15,ownerName:''},files:{},updatedAt:new Date(Date.now()-10000).toISOString()});
+ rows.set(first,{id:first,userId:'inspector-a',organizationId:org,version:2,fields:{localDraftId:first,organizationId:org,screen:15,ownerName:'',inspectionCertificateNumber:'777',vehicleVin:'SERVER-ONLY-VIN'},files:{},updatedAt:new Date(Date.now()-10000).toISOString()});
  await p.goto(origin+'/');await ready(p);
- await until(()=>rows.get(first)?.files.primary_tech!=null);assert.deepEqual(blobs.get(first+'/primary_tech'),original);console.log('PASS a newer blank server record cannot erase unsent local fields or an original photo; the same UUID synchronizes');
+ await until(()=>rows.get(first)?.files.primary_tech!=null);assert.deepEqual(blobs.get(first+'/primary_tech'),original);assert.equal(rows.get(first).fields.vehicleVin,'SERVER-ONLY-VIN');assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');console.log('PASS a partial server checkpoint merges unsent local fields, server-only VIN and exact original photo in the same UUID');
  const saved=await p.evaluate(()=>new Promise(resolve=>{
   const id='release-save-test';const listener=e=>{const result=JSON.parse(e.detail);if(result.id===id){window.removeEventListener('ersi-update-response',listener);resolve(result)}};
   window.addEventListener('ersi-update-response',listener);

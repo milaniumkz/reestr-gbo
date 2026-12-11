@@ -1437,6 +1437,32 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     );
   }
 
+  Future<InspectionRecoverySnapshot> _mergeRecoveredDraft(
+    String owner,
+    String id,
+    InspectionRecoverySnapshot local,
+    Map<String, dynamic> record,
+  ) async {
+    final merged = mergeDraftRecovery(local, record);
+    if (merged == null) throw StateError(draftSyncConflictMessage);
+    final files = {...merged.files};
+    for (final type in (record['files'] as Map? ?? {}).keys) {
+      if (type != 'applicant_questionnaire' && !files.containsKey(type)) {
+        files[type as String] = await repositories.inspections.draftFile(
+          id,
+          type,
+        );
+      }
+    }
+    final snapshot = InspectionRecoverySnapshot(
+      fields: merged.fields,
+      files: files,
+      acknowledgedFields: merged.acknowledgedFields,
+    );
+    await _recovery.save(owner, snapshot);
+    return snapshot;
+  }
+
   Future<void> _resumeSavedDraft(InspectionRecoveryDraft draft) async {
     if (!_canRecover || _openingDraft) return;
     final owner = currentUser!.id;
@@ -1486,6 +1512,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           throw StateError(
             'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
           );
+        }
+        if (choice == DraftRestoreChoice.merge && local != null) {
+          await _mergeRecoveredDraft(owner, draft.id, local, record);
+          _draftVersions[draft.id] = version;
         }
         if (choice == DraftRestoreChoice.local && local != null) {
           await _recovery.markVersion(owner, draft.id, version);
@@ -1699,6 +1729,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           throw StateError(
             'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
           );
+        }
+        if (choice == DraftRestoreChoice.merge) {
+          saved = await _mergeRecoveredDraft(owner, storedId, saved, record);
         }
         if (choice == DraftRestoreChoice.local) {
           saved = InspectionRecoverySnapshot(

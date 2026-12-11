@@ -2,7 +2,7 @@ import 'package:crypto/crypto.dart';
 import 'dart:convert';
 import 'inspection_recovery.dart';
 
-enum DraftRestoreChoice { local, server, conflict }
+enum DraftRestoreChoice { local, server, merge, conflict }
 
 Object? _canonical(Object? value) {
   if (value is num && value.isFinite && value == value.roundToDouble()) {
@@ -87,5 +87,104 @@ DraftRestoreChoice draftRestoreChoice(
       (value is Map && value.values.every(empty)) ||
       (value is List && value.every(empty));
   final blank = content.every((k) => empty(fields[k])) && files.isEmpty;
-  return blank ? DraftRestoreChoice.local : DraftRestoreChoice.conflict;
+  if (blank) return DraftRestoreChoice.local;
+  return mergeDraftRecovery(local, remote) == null
+      ? DraftRestoreChoice.conflict
+      : DraftRestoreChoice.merge;
+}
+
+/// Combine disjoint unsent edits with the current server checkpoint. Missing
+/// legacy defaults are not competing edits. Real edits of the same value/file
+/// remain conflicts; neither copy is discarded.
+InspectionRecoverySnapshot? mergeDraftRecovery(
+  InspectionRecoverySnapshot local,
+  Map<String, dynamic> remote,
+) {
+  final theirs = Map<String, dynamic>.from(remote['fields'] as Map);
+  final base = local.acknowledgedFields;
+  final conflict = Object();
+  bool same(Object? a, Object? b) =>
+      jsonEncode(_canonical(a)) == jsonEncode(_canonical(b));
+  bool empty(Object? v) =>
+      v == null ||
+      v == '' ||
+      v == false ||
+      (v is Map && v.values.every(empty)) ||
+      (v is List && v.every(empty));
+  Object? merge(Object? ours, Object? theirs, Object? before, bool known) {
+    if (same(ours, theirs)) return ours;
+    if (known && same(ours, before)) return theirs;
+    if (known && same(theirs, before)) return ours;
+    if (ours is Map && theirs is Map) {
+      final result = <String, dynamic>{};
+      for (final key in {...ours.keys, ...theirs.keys}) {
+        final value = merge(
+          ours[key],
+          theirs[key],
+          before is Map ? before[key] : null,
+          known && before is Map && before.containsKey(key),
+        );
+        if (identical(value, conflict)) return conflict;
+        result[key as String] = value;
+      }
+      return result;
+    }
+    if (!known) {
+      if (empty(ours)) return theirs;
+      if (empty(theirs)) return ours;
+    }
+    return conflict;
+  }
+
+  final fields = <String, dynamic>{};
+  const location = {
+    'inspectionPosition',
+    'inspectionAddress',
+    'cylinderPhotoPosition',
+    'vehiclePhotoPosition',
+    'techPassportPhotoPosition',
+    'packageDocumentPositions',
+  };
+  for (final key in {...local.fields.keys, ...theirs.keys}) {
+    if (key == 'remoteVersion') continue;
+    final ours = local.fields[key], other = theirs[key];
+    if (key == 'screen') {
+      final a = (ours as num?)?.toInt() ?? 15,
+          b = (other as num?)?.toInt() ?? 15;
+      fields[key] = a > b ? a : b;
+      continue;
+    }
+    if (key == 'correctionReturnStep') {
+      fields[key] = ours ?? other;
+      continue;
+    }
+    // Keep the original recorded inspection point. A later browser request for
+    // GPS is metadata, not a competing edit of the owner/vehicle fields.
+    if (location.contains(key)) {
+      fields[key] = empty(other) ? ours : other;
+      continue;
+    }
+    final value = merge(
+      ours,
+      other,
+      base?[key],
+      base?.containsKey(key) == true,
+    );
+    if (identical(value, conflict)) return null;
+    fields[key] = value;
+  }
+  for (final entry in (remote['files'] as Map? ?? {}).entries) {
+    final bytes = local.files[entry.key];
+    if (bytes != null &&
+        (entry.value is! Map ||
+            sha256.convert(bytes).toString() != entry.value['checksum'])) {
+      return null;
+    }
+  }
+  fields['remoteVersion'] = (remote['version'] as num).toInt();
+  return InspectionRecoverySnapshot(
+    fields: fields,
+    files: {...local.files},
+    acknowledgedFields: theirs,
+  );
 }
