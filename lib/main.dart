@@ -47,6 +47,12 @@ import 'widgets/document_camera_screen.dart';
 import 'widgets/captured_photo_preview.dart';
 import 'widgets/cylinder_label_photo_guide.dart';
 
+const _draftRestoreConflict = ApiException(
+  409,
+  'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
+  code: 'DRAFT_RESTORE_CONFLICT',
+);
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   if (kIsWeb) {
@@ -1501,7 +1507,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     Map<String, dynamic> record,
   ) async {
     final merged = mergeDraftRecovery(local, record);
-    if (merged == null) throw StateError(draftSyncConflictMessage);
+    if (merged == null) throw _draftRestoreConflict;
     final files = {...merged.files};
     for (final type in (record['files'] as Map? ?? {}).keys) {
       if (type != 'applicant_questionnaire' && !files.containsKey(type)) {
@@ -1571,9 +1577,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           final choice = draftRestoreChoice(local, record);
           if (choice == DraftRestoreChoice.conflict) {
             await repositories.inspections.releaseDraft(draft.id);
-            throw StateError(
-              'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
-            );
+            throw _draftRestoreConflict;
           }
           if (choice == DraftRestoreChoice.merge && local != null) {
             await _mergeRecoveredDraft(owner, draft.id, local, record);
@@ -1808,9 +1812,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           final choice = draftRestoreChoice(saved, record);
           if (choice == DraftRestoreChoice.conflict) {
             await repositories.inspections.releaseDraft(storedId);
-            throw StateError(
-              'Есть несохранённые изменения на этом телефоне и другая версия на сервере. Обе версии сохранены; обратитесь к администратору.',
-            );
+            throw _draftRestoreConflict;
           }
           if (choice == DraftRestoreChoice.merge) {
             saved = await _mergeRecoveredDraft(owner, storedId, saved, record);
