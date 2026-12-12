@@ -24,11 +24,65 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
+          scp ops/backup-reestr.sh "$DEPLOY_USER@$DEPLOY_HOST:/tmp/ersi-web-only-backup.sh"
           ssh -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           df -h /
-          du -xhd2 /opt/reestr /opt/reestr-test /var/lib /var/cache 2>/dev/null | sort -h | tail -65
-          find /opt/reestr /opt/reestr-test -type f \( -iname '*.apk' -o -iname '*.aab' -o -iname '*.ipa' -o -iname '*.xcarchive' -o -iname '*.dmg' \) -printf '%s %p\n'
-          systemctl show reestr-backend reestr-admin reestr-tech --property=WorkingDirectory --property=ExecStart
-          readlink -f /opt/reestr/app /opt/reestr/current
+          apt-get clean
+          find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock -exec rm -rf -- {} +
+          APP_DIR=/opt/reestr/app BACKUP_SCOPE=database bash /tmp/ersi-web-only-backup.sh
+          python3 - <<'CLEAN'
+          import json,re,subprocess,shutil,os
+          from pathlib import Path
+          root=Path('/opt/reestr/backups');stamp=re.compile(r'\d{8}T\d{6}Z')
+          entries=sorted(root.iterdir(),key=lambda p:p.name,reverse=True);full=[];database=[]
+          for p in entries:
+              if p.is_symlink() or not p.is_dir() or not stamp.fullmatch(p.name):continue
+              try:m=json.loads((p/'manifest.json').read_text())
+              except (OSError,ValueError):continue
+              if m.get('appDir')!='/opt/reestr/app':continue
+              scope=m.get('scope','full')
+              if scope=='full' and len(full)<2:
+                  subprocess.run(['pg_restore','--list',str(p/'postgres.dump')],stdout=subprocess.DEVNULL,check=True)
+                  subprocess.run(['nice','-n','15','ionice','-c','3','gzip','-t',str(p/'storage.tar.gz')],check=True)
+                  full.append(p)
+              elif scope=='database' and len(database)<2:
+                  subprocess.run(['pg_restore','--list',str(p/'postgres.dump')],stdout=subprocess.DEVNULL,check=True);database.append(p)
+          assert len(full)==2 and len(database)==2,'Keep two verified full snapshots and two latest database checkpoints'
+          artifacts=re.compile(r'(web-\d{8}T\d{6}Z-[a-f0-9]+\.tar\.gz|backend-patch-\d{8}T\d{6}Z|apk-\d{8}T\d{6}Z|android-rollback\.[A-Za-z0-9]+)')
+          removed=[]
+          for p in entries:
+              if p in full+database or p.is_symlink():continue
+              if stamp.fullmatch(p.name) or artifacts.fullmatch(p.name):
+                  if p.is_dir():shutil.rmtree(p)
+                  elif p.is_file():p.unlink()
+                  removed.append(p.name)
+          releases=Path('/opt/reestr/releases')
+          nginx=subprocess.run(['nginx','-T'],text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
+          for release in releases.iterdir():
+              if release.is_symlink() or not re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]+',release.name):continue
+              assert str(release) not in nginx and '/opt/reestr/current' not in nginx,'NGINX uses retained release'
+              for proc in Path('/proc').iterdir():
+                  if not proc.name.isdigit():continue
+                  try:cwd=(proc/'cwd').resolve(strict=True)
+                  except (OSError,RuntimeError):continue
+                  assert cwd!=release and release not in cwd.parents,'A running process uses the release'
+              # Keep source/private configuration and the current symlink target.
+              for rel in ['build','backend/node_modules','backend/dist','admin/node_modules','admin/.next','tech/node_modules','tech/.next','android/.gradle','android/build','ios/Pods']:
+                  target=release/rel
+                  if target.is_dir() and not target.is_symlink():shutil.rmtree(target)
+          native=[]
+          for base in [Path('/opt/reestr/app'),releases,Path('/opt/reestr-test/app')]:
+              for p in base.rglob('*'):
+                  if p.is_file() and not p.is_symlink() and p.suffix.lower() in ['.apk','.aab','.ipa','.dmg']:
+                      native.append(str(p));p.unlink()
+          print(json.dumps({'fullBackupsKept':[p.name for p in full],'databaseCheckpointsKept':[p.name for p in database],'obsoleteBackupsRemoved':removed,'nativeInstallersRemoved':native,'productionStorageUntouched':True}))
+          CLEAN
+          npm cache clean --force
+          docker builder prune --all --force --filter until=168h
+          journalctl --vacuum-size=128M
+          rm -f /tmp/ersi-web-only-backup.sh
+          df -h /
+          du -sh /opt/reestr/backups /opt/reestr/releases /opt/reestr/storage
+          curl -fsS --max-time 20 http://127.0.0.1:3000/api/v1/health
           REMOTE
