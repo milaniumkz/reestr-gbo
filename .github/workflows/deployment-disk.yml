@@ -24,6 +24,7 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" 'df -h /; df -i /; apt-get clean; find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock -exec rm -rf -- {} +; rm -f /tmp/ersi-web-only-backup.sh'
           scp ops/backup-reestr.sh "$DEPLOY_USER@$DEPLOY_HOST:/tmp/ersi-web-only-backup.sh"
           ssh -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
