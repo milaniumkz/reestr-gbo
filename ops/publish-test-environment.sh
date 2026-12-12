@@ -12,7 +12,7 @@ stage_dependencies() {
  # Reuse only a matching copy belonging to this isolated test application.
  # Copy files, never hardlink them or read production dependency directories.
  if ssh "$server" "test -d '/opt/reestr-test/app/$component/node_modules' && test \"\$(sha256sum '/opt/reestr-test/app/$component/package-lock.json' | cut -d' ' -f1)\" = '$lock_hash'"; then
-  ssh "$server" "mkdir -p '$remote/$component'; cp -a '/opt/reestr-test/app/$component/node_modules' '$remote/$component/node_modules'"
+  ssh "$server" "touch '$remote/reuse-$component-dependencies'"
  else
   rsync -az "$component/node_modules/" "$server:$remote/$component/node_modules/"
  fi
