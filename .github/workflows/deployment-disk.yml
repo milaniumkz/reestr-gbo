@@ -24,4 +24,11 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-          ssh "$DEPLOY_USER@$DEPLOY_HOST" 'apt-get clean; journalctl --vacuum-size=128M; df -h /' 
+          ssh -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          df -h /
+          du -xhd2 /opt/reestr /opt/reestr-test /var/lib /var/cache 2>/dev/null | sort -h | tail -65
+          find /opt/reestr /opt/reestr-test -type f \( -iname '*.apk' -o -iname '*.aab' -o -iname '*.ipa' -o -iname '*.xcarchive' -o -iname '*.dmg' \) -printf '%s %p\n'
+          systemctl show reestr-backend reestr-admin reestr-tech --property=WorkingDirectory --property=ExecStart
+          readlink -f /opt/reestr/app /opt/reestr/current
+          REMOTE
