@@ -26,3 +26,26 @@ overwriting a newer draft. Successful submission removes the private draft row
 and its browser outbox entry, preserving other drafts. The additive migration
 keeps its table on code rollback so saved drafts remain recoverable. Existing
 inspection/certificate rows and identity templates are unchanged.
+
+## Background checkpoints and recovery
+
+Web inspection fields are checkpointed after a short typing debounce and when
+leaving an input. Field and original-photo writes use the same draft UUID and a
+serialized, version-checked queue. Queued obsolete form snapshots are coalesced;
+transient transport failures retry in the background without changing the step
+or displaying repeated alerts. Photo moderation and final submission checks are
+still required. A failed connection does not require retaking an accepted photo.
+
+An acknowledgement applies only to the exact locally stored form that was sent.
+Its baseline is retained separately, so a reply for an earlier edit cannot mark
+newer input as synchronized. Recovery retains unacknowledged local data when the
+server still has that baseline or an initial record. Legacy checkpoints with
+non-overlapping fields are merged field by field (including nested document maps),
+retaining local originals and downloading additional server originals. The original
+recorded GPS point remains anchored to the inspection. Genuinely divergent
+versions are preserved instead of silently overwriting either copy.
+
+BFCache return reacquires the editor lease without restoring fields over the
+live form. The active inspection pointer also survives loss of tab storage;
+explicitly leaving the form clears it. Browser/OS process termination can still
+reload the page, but recovery resumes the same draft rather than starting over.
