@@ -38,4 +38,14 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: bash ops/publish-web-only.sh "$(git rev-parse HEAD)"
+        run: |
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          p=Path('ops/publish-web-only.sh');s=p.read_text()
+          assert 'tar -czf "$archive" -C "$web" .' in s
+          s=s.replace('tar -czf "$archive" -C "$web" .', 'tar --exclude=./downloads --exclude=./guides -czf "$archive" -C "$web" .')
+          s=s.replace('rsync -az build/web/', 'rsync -az --exclude=/guides --exclude=/downloads build/web/')
+          s=s.replace('rsync -a --chmod=D755,F644 --delay-updates', 'rsync -ac --chmod=D755,F644 --delay-updates')
+          p.write_text(s)
+          PYFIX
+          bash ops/publish-web-only.sh "$(git rev-parse HEAD)"
