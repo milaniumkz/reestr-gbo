@@ -556,13 +556,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Timer? _draftRetryTimer;
   int _draftRetryAttempt = 0;
 
-  void _ensureDraftToken(String owner, String id) {
-    final token =
-        repositories.api.draftEditorTokens[id] ??
-        draftEditorToken(owner, id) ??
-        newInspectionDraftId();
+  String _ensureDraftToken(String owner, String id, {bool fresh = false}) {
+    final token = fresh
+        ? newInspectionDraftId()
+        : repositories.api.draftEditorTokens[id] ??
+              draftEditorToken(owner, id) ??
+              newInspectionDraftId();
     repositories.api.draftEditorTokens[id] = token;
     rememberDraftEditorToken(owner, id, token);
+    return token;
   }
 
   void _startDraftLease(String owner, String id) {
@@ -572,6 +574,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _draftLeaseTimer?.cancel();
     _draftLeaseTimer = Timer.periodic(const Duration(seconds: 45), (_) async {
       if (!mounted || currentUser?.id != owner || _activeEditingDraftId != id) {
+        return;
+      }
+      if (!_openingDraft && (!_canRecover || screen < 15 || screen > 23)) {
+        unawaited(_releaseDraftEditor(owner, id));
         return;
       }
       try {
@@ -1496,12 +1502,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         return;
       }
       if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
-        _ensureDraftToken(owner, draft.id);
-        final record = await repositories.inspections.claimDraft(draft.id);
+        final editorToken = _ensureDraftToken(owner, draft.id, fresh: true);
+        final record = await repositories.inspections.claimDraft(
+          draft.id,
+          takeoverOwn: true,
+        );
         if (!mounted ||
             currentUser?.id != owner ||
             intent != _inspectionIntent) {
-          await repositories.inspections.releaseDraft(draft.id);
+          await repositories.inspections.releaseDraft(
+            draft.id,
+            editorToken: editorToken,
+          );
           return;
         }
         _draftAuthors[draft.id] = record["userId"] as String? ?? owner;
@@ -1715,10 +1727,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           _activeEditingDraftId != storedId) {
         await _draftReleases[storedId];
         if (!current()) return false;
-        _ensureDraftToken(owner, storedId);
-        final record = await repositories.inspections.claimDraft(storedId);
+        final editorToken = _ensureDraftToken(owner, storedId, fresh: true);
+        final record = await repositories.inspections.claimDraft(
+          storedId,
+          takeoverOwn: true,
+        );
         if (!current()) {
-          await repositories.inspections.releaseDraft(storedId);
+          await repositories.inspections.releaseDraft(
+            storedId,
+            editorToken: editorToken,
+          );
           return false;
         }
         _draftAuthors[storedId] = record['userId'] as String? ?? owner;

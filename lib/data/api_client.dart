@@ -50,8 +50,9 @@ class ApiClient {
 
   Future<Map<String, dynamic>> postJson(
     String path,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    Map<String, String> extraHeaders = const {},
+  }) async {
     late final http.Response response;
     try {
       final pending = _http.post(
@@ -60,6 +61,7 @@ class ApiClient {
           ..._headersFor(path),
           ...await ClientTelemetry.headers(),
           'Content-Type': 'application/json',
+          ...extraHeaders,
         },
         body: jsonEncode(body),
       );
@@ -83,7 +85,7 @@ class ApiClient {
             path.startsWith('/auth/identity/') ||
             path == '/auth/password/update') &&
         await _refreshAccessToken()) {
-      return postJson(path, body);
+      return postJson(path, body, extraHeaders: extraHeaders);
     }
     return _decode(response);
   }

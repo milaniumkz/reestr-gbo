@@ -21,7 +21,7 @@ required_free=6442450944
 # Do not require that same allocation a second time when updating its code.
 if [[ -f "$base/data.img" ]] && mountpoint -q "$base/data"; then
  existing_device=$(findmnt -n -o SOURCE --target "$base/data")
- if [[ $(losetup --noheadings --output BACK-FILE "$existing_device" | xargs) == "$base/data.img" ]] && [[ $(stat -c %s "$base/data.img") == 2147483648 ]]; then required_free=4294967296; fi
+ if [[ $(losetup --noheadings --output BACK-FILE "$existing_device" | xargs) == "$base/data.img" ]] && [[ $(stat -c %s "$base/data.img") == 2147483648 ]]; then required_free=268435456; fi
 fi
 available_free=$(df -PB1 /opt | awk 'NR==2 {print $4}')
 if [[ "$available_free" -le "$required_free" ]]; then echo "Insufficient sandbox staging space: available=$available_free required=$required_free" >&2; exit 1; fi
@@ -89,8 +89,15 @@ fi
 systemctl stop reestr-test-backend reestr-test-admin >/dev/null 2>&1 || true
 install -d -m755 "$base/app/ops"
 install -m755 "$work/ops/containers.sh" "$base/app/ops/containers.sh"
-rsync -a --delete "$work/backend/" "$base/app/backend/"
-rsync -a --delete "$work/admin/" "$base/app/admin/"
+for component in backend admin; do
+ if [[ -f "$work/reuse-$component-dependencies" ]]; then
+  test -d "$base/app/$component/node_modules"
+  cmp "$work/$component/package-lock.json" "$base/app/$component/package-lock.json"
+  rsync -a --delete --exclude node_modules "$work/$component/" "$base/app/$component/"
+ else
+  rsync -a --delete "$work/$component/" "$base/app/$component/"
+ fi
+done
 install -d -m755 "$base/app/web"
 rsync -a --delete --exclude downloads "$work/web/" "$base/app/web/"
 python3 - "$base/app/web/manifest.json" <<'PYMANIFEST'

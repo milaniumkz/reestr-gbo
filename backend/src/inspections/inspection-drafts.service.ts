@@ -37,7 +37,7 @@ export class InspectionDraftsService {
  }
  private dto(row:any,actor:RequestUser){
   const {user,editLease,...data}=row,active=activeDraftLease(editLease);
-  return {...data,authorName:[user?.fullName,user?.phone].filter(Boolean).join(' · '),locked:active&&(editLease.userId!==actor.sub||editLease.sessionId!==actor.sid),editorName:active?editorName(editLease):null,leaseExpiresAt:active?editLease.expiresAt:null};
+  return {...data,authorName:[user?.fullName,user?.phone].filter(Boolean).join(' · '),locked:active&&editLease.userId!==actor.sub,editorName:active?editorName(editLease):null,leaseExpiresAt:active?editLease.expiresAt:null};
  }
  private async shared(actor:RequestUser,id:string,db:any=this.db){
   if(!uuid.test(id))throw new BadRequestException('Недопустимый номер черновика');
@@ -50,12 +50,15 @@ export class InspectionDraftsService {
   if(inspection&&inspection.organizationId!==row.organizationId)throw new ForbiddenException('Нет доступа к инспекции');
   if(inspection&&!['draft','rejected'].includes(inspection.status))throw new ConflictException({code:'DRAFT_DELIVERED',message:'Инспекция уже отправлена в отдел качества. Обновите список инспекций.'});
  }
- private async renew(tx:any,actor:RequestUser,row:any,explicit=false,token?:string,heartbeat=false){
+ private async renew(tx:any,actor:RequestUser,row:any,explicit=false,token?:string,heartbeat=false,takeoverOwn=false){
   if(!actor.sid)throw new ForbiddenException('Войдите заново');
   const old=await tx.inspectionDraftLease.findUnique({where:{draftId:row.id},include:leaseInclude});
   const same=old?.userId===actor.sub&&old?.sessionId===actor.sid&&old?.tokenHash===draftTokenHash(actor,token);
   if(heartbeat&&!same)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
-  if(activeDraftLease(old)&&!same)throw draftBusy(old);
+  // Explicit recovery may fence a dead browser of the same verified inspector.
+  // Heartbeats and ordinary writes never take ownership from another editor.
+  const ownRecovery=explicit&&!heartbeat&&takeoverOwn&&old?.userId===actor.sub;
+  if(activeDraftLease(old)&&!same&&!ownRecovery)throw draftBusy(old);
   if(!explicit&&!same)throw new ConflictException({code:'DRAFT_LEASE_REQUIRED',message:'Откройте общий черновик из списка, чтобы продолжить редактирование. Данные на телефоне сохранены.'});
   const session=await tx.session.findUnique({where:{id:actor.sid},include:{user:true}});
   if(!session||session.userId!==actor.sub||session.revokedAt||session.expiresAt<=new Date()||session.user.isBlocked||session.user.mustChangePassword||(actor.pv!=null&&session.user.passwordVersion!==actor.pv))throw new ForbiddenException('Войдите заново');
@@ -72,10 +75,10 @@ export class InspectionDraftsService {
   return {items:items.filter(row=>sent.get((row.fields as any)?.draftInspectionId||row.id)!==row.organizationId).map(row=>this.dto(row,actor))};
  }
  async detail(actor:RequestUser,id:string){await this.inspector(actor);return this.dto(await this.shared(actor,id),actor);}
- async claim(actor:RequestUser,id:string,token?:string,heartbeat=false){
+ async claim(actor:RequestUser,id:string,token?:string,heartbeat=false,takeoverOwn=false){
   await this.inspector(actor);return this.db.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
-   const row=await this.shared(actor,id,tx);await this.open(row,tx);await this.renew(tx,actor,row,true,token,heartbeat);
+   const row=await this.shared(actor,id,tx);await this.open(row,tx);await this.renew(tx,actor,row,true,token,heartbeat,takeoverOwn);
    return this.dto(await this.shared(actor,id,tx),actor);
   });
  }

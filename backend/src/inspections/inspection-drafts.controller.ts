@@ -14,7 +14,7 @@ export class InspectionDraftsController {
  constructor(private readonly drafts:InspectionDraftsService,private readonly inspections:InspectionsService){}
  @Get() list(@CurrentUser() user:RequestUser){return this.drafts.list(user);}
  @Get(':id') detail(@CurrentUser() user:RequestUser,@Param('id') id:string){return this.drafts.detail(user,id);}
- @Post(':id/claim') claim(@CurrentUser() user:RequestUser,@Param('id') id:string,@Headers('x-draft-editor') token?:string){return this.drafts.claim(user,id,token);}
+ @Post(':id/claim') claim(@CurrentUser() user:RequestUser,@Param('id') id:string,@Headers('x-draft-editor') token?:string,@Body() body?:{takeoverOwn?:boolean}){return this.drafts.claim(user,id,token,false,body?.takeoverOwn===true);}
  @Post(':id/heartbeat') heartbeat(@CurrentUser() user:RequestUser,@Param('id') id:string,@Headers('x-draft-editor') token?:string){return this.drafts.claim(user,id,token,true);}
  @Post(':id/release') release(@CurrentUser() user:RequestUser,@Param('id') id:string,@Headers('x-draft-editor') token?:string,@Body() body?:{leaseExpiresAt?:string}){return this.drafts.release(user,id,token,body?.leaseExpiresAt);}
  @Put(':id') save(@CurrentUser() user:RequestUser,@Param('id') id:string,@Body() body:{organizationId:string;version:number;fields:unknown},@Headers('x-draft-editor') token?:string){return this.drafts.save(user,id,body,token);}

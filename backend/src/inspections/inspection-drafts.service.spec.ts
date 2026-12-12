@@ -93,6 +93,34 @@ describe('Private server inspection drafts',()=>{
   expect((await f.service.detail(actor,id)).leaseExpiresAt).not.toBeNull();
  });
  it('scopes separate tabs by their editor token, not only their account',async()=>{const f=fixture();await f.create();await f.service.release(actor,id);const one='11111111-1111-4111-8111-111111111111',two='22222222-2222-4222-8222-222222222222';await f.service.claim(actor,id,one);await expect(f.service.claim(actor,id,two)).rejects.toThrow('сейчас редактирует');await f.service.release(actor,id,two);await expect(f.service.claim(actor,id,two)).rejects.toThrow('сейчас редактирует');});
+ it('explicit self recovery fences the abandoned browser without changing draft contents',async()=>{
+  const f=fixture();await f.create();await f.service.release(actor,id);
+  const oldToken='11111111-1111-4111-8111-111111111111',newToken='22222222-2222-4222-8222-222222222222';
+  const before=await f.service.claim(actor,id,oldToken);
+  const recovered=await f.service.claim(actor,id,newToken,false,true);
+  expect(recovered).toMatchObject({id,version:before.version,fields:before.fields,files:before.files});
+  await expect(f.service.claim(actor,id,oldToken,true,true)).rejects.toThrow('Откройте общий черновик');
+  await expect(f.service.claim(actor,id,oldToken)).rejects.toThrow('сейчас редактирует');
+  await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'STALE'}},oldToken)).rejects.toThrow('сейчас редактирует');
+  await f.service.release(actor,id,oldToken);
+  expect(await f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'RECOVERED'}},newToken)).toMatchObject({version:2,fields:{ownerName:'RECOVERED'}});
+ });
+ it('a new valid session may explicitly resume its own abandoned editor',async()=>{
+  const f=fixture();await f.create();const restarted={...actor,sid:'new-session'};
+  f.db.session.findUnique.mockImplementation(async({where}:any)=>({id:where.id,userId:actor.sub,expiresAt:new Date(Date.now()+3600000),user:{isBlocked:false,mustChangePassword:false}}));
+  await expect(f.service.claim(restarted,id,undefined,false,true)).resolves.toMatchObject({id,version:1});
+  await expect(f.service.claim(actor,id,undefined,true)).rejects.toThrow('Откройте общий черновик');
+ });
+ it('self recovery never steals another inspector editor',async()=>{
+  const f=fixture();await f.create();const other={...actor,sub:'inspector-b',sid:'session-b'};
+  await expect(f.service.claim(other,id,undefined,false,true)).rejects.toThrow('сейчас редактирует');
+  expect(await f.service.detail(actor,id)).toMatchObject({version:1,fields:f.fields});
+ });
+ it('a revoked self-recovery session cannot replace the live lease',async()=>{
+  const f=fixture();await f.create();f.db.session.findUnique.mockResolvedValue({userId:actor.sub,revokedAt:new Date(),expiresAt:new Date(Date.now()+3600000),user:{}});
+  await expect(f.service.claim({...actor,sid:'revoked'},id,undefined,false,true)).rejects.toThrow('Войдите заново');
+  expect(f.db.inspectionDraftLease.upsert).toHaveBeenCalledTimes(1);
+ });
  it.each(['quality_control','admin'])('refuses %s accounts even inside the same organization',async role=>{const f=fixture();f.setRole(role);await expect(f.create()).rejects.toThrow('только инспектору');expect(f.db.inspectionDraft.create).not.toHaveBeenCalled();});
  it('refuses inactive or unrelated organization membership',async()=>{const f=fixture();f.setMember(false);await expect(f.create()).rejects.toThrow('Нет доступа');});
  it('rejects stale writes from another device without overwriting the newer form',async()=>{const f=fixture();await f.create();await f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'new'}});await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:{...f.fields,ownerName:'stale'}})).rejects.toThrow('другом устройстве');expect((await f.service.detail(actor,id)).fields).toMatchObject({ownerName:'new'});});
