@@ -31,7 +31,7 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(leaseAction){const id=leaseAction[1],action=leaseAction[2],token=r.headers()['x-draft-editor'],held=leases.get(id);
   if(owner==='outsider'||!rows.has(id)){status=404;value={message:'Not found'};}
   else if(action==='release'){const expected=r.postDataJSON()?.leaseExpiresAt;if(expected){assert.equal(expected,held?.expiry);exitReleases++;}if(held?.owner===owner&&held?.token===token&&(!expected||expected===held.expiry))leases.delete(id);value={ok:true};}
-  else if(held&&(held.owner!==owner||held.token!==token)){status=409;value={code:'DRAFT_IN_USE',message:'Черновик сейчас редактирует '+held.owner};}
+  else if(held&&(held.owner!==owner||held.token!==token)&&!(action==='claim'&&r.postDataJSON()?.takeoverOwn===true&&held.owner===owner)){status=409;value={code:'DRAFT_IN_USE',message:'Черновик сейчас редактирует '+held.owner};}
   else {leases.set(id,{owner,token,expiry:new Date(Date.now()+300000).toISOString()});value=rows.get(id);}
  }
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
@@ -101,4 +101,15 @@ try{
  console.log('PASS leaving the actual page releases its exact lease with keepalive; BFCache and later claims remain protected');
  assert.equal(rows.get(first).userId,'inspector-a');assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');assert.equal(submissions,0);
  console.log('PASS same-organization colleague claims the same UUID after release, restores exact original photo, and saves without duplicate records');
+ const abandonedToken='33333333-3333-4333-8333-333333333333';
+ leases.set(first,{owner:'inspector-b',token:abandonedToken,expiry:new Date(Date.now()+300000).toISOString()});
+ const restarted=await device('inspector-b'),rp=await restarted.newPage();await rp.goto(origin+'/');await ready(rp);
+ await rp.getByText('FIRST DRAFT',{exact:false}).first().click();
+ await until(()=>leases.get(first)?.owner==='inspector-b'&&leases.get(first)?.token!==abandonedToken);
+ await until(async()=>{const r=await rp.evaluate(({id})=>window.ersiInspectionRecovery.read('inspector-b',id),{id:first});return r?.files.some(f=>f.type==='primary_tech')});
+ assert.equal(rows.get(first).userId,'inspector-a');assert.deepEqual(blobs.get(first+'/primary_tech'),original);
+ await rp.getByText('ГЛАВНАЯ',{exact:true}).last().click();await until(()=>!leases.has(first));
+ await rp.getByText('FIRST DRAFT',{exact:false}).first().click();await until(()=>leases.get(first)?.owner==='inspector-b');
+ console.log('PASS a restarted inspector recovers its own abandoned editor, exits to home, and immediately reopens the same original draft');
+
 }finally{await browser.close();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);process.exitCode=1});

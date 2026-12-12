@@ -14,6 +14,9 @@ String? activeInspectionDraft(String owner) {
         value['owner'] == owner &&
         value['draftId'] is String &&
         (value['draftId'] as String).isNotEmpty) {
+      // Adopt the durable pointer into this page so an explicit exit clears
+      // both copies, even after the browser discarded sessionStorage.
+      html.window.sessionStorage[_key] = jsonEncode(value);
       return value['draftId'] as String;
     }
   } catch (_) {

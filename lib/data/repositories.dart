@@ -837,11 +837,11 @@ class InspectionRepository {
   Future<Map<String, dynamic>> claimDraft(
     String id, {
     bool heartbeat = false,
+    bool takeoverOwn = false,
   }) => _api
-      .postJson(
-        '/inspection-drafts/$id/${heartbeat ? 'heartbeat' : 'claim'}',
-        {},
-      )
+      .postJson('/inspection-drafts/$id/${heartbeat ? 'heartbeat' : 'claim'}', {
+        if (!heartbeat && takeoverOwn) 'takeoverOwn': true,
+      })
       .timeout(const Duration(seconds: 20))
       .then(_api.rememberDraftLease);
   Future<void> releaseDraft(String id) async {

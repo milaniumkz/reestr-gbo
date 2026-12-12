@@ -39,6 +39,16 @@ async function api(route,{token,editor,body,method='GET',status}={}){
  if(videoRequired)await db.session.updateMany({where:{id:{in:actors.map(x=>x.sid)},userId:{in:uid}},data:{identityVerifiedAt:new Date()}});
  await db.auditLog.create({data:{action:'sandbox.smoke.test_session_authorized',entity:'session',metadata:{userIds:uid,productionTouched:false}}});
  let record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:a.token,editor:a.editor,body:{organizationId:org.id,version:0,fields:{localDraftId:draftId,organizationId:org.id,screen:15,inspectionCertificateNumber:'SMOKE-'+draftId,ownerName:'Проверка сохранения',ownerKind:'individual'}}});
+ // Recover the same inspector after a lost browser key and a fresh login.
+ const restarted=await api('/api/v1/auth/login',{method:'POST',body:{phone:a.user.phone,password,role:'inspection_org',bin:org.bin,deviceName:'isolated browser restart regression'}});
+ const restartedSid=JSON.parse(Buffer.from(restarted.accessToken.split('.')[1],'base64url')).sid;sessions.push(restarted.accessToken);
+ if(videoRequired)await db.session.updateMany({where:{id:restartedSid,userId:a.user.id},data:{identityVerifiedAt:new Date()}});
+ const abandoned={...a};a.token=restarted.accessToken;a.sid=restartedSid;a.editor=crypto.randomUUID();
+ const recovered=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:a.token,editor:a.editor,body:{takeoverOwn:true}});
+ assert.equal(recovered.version,record.version);assert.deepEqual(recovered.fields,record.fields);
+ const staleHeartbeat=await api('/api/v1/inspection-drafts/'+draftId+'/heartbeat',{method:'POST',token:abandoned.token,editor:abandoned.editor,body:{},status:409});assert.equal(staleHeartbeat.code,'DRAFT_LEASE_REQUIRED');
+ await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:abandoned.token,editor:abandoned.editor,body:{}});
+ record=recovered;
  const pixels=crypto.randomBytes(800*600*3),original=await sharp(pixels,{raw:{width:800,height:600,channels:3}}).jpeg({quality:92}).toBuffer();
  const form=new FormData();form.append('version',String(record.version));form.append('file',new Blob([original],{type:'image/jpeg'}),'sandbox-original.jpg');
  record=await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{method:'POST',token:a.token,editor:a.editor,body:form});
@@ -46,6 +56,15 @@ async function api(route,{token,editor,body,method='GET',status}={}){
  assert.equal(record.files.primary_cylinder.checksum,crypto.createHash('sha256').update(original).digest('hex'));
  assert.deepEqual(await api('/api/v1/inspection-drafts/'+draftId+'/files/primary_cylinder',{token:a.token}),original);
  assert.deepEqual(fs.readFileSync(path.join(process.env.LOCAL_STORAGE_PATH,process.env.S3_BUCKET,fileKey)),original);
+ for(let cycle=0;cycle<100;cycle++){
+  const oldEditor=a.editor;a.editor=crypto.randomUUID();
+  const sameDraft=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:a.token,editor:a.editor,body:{takeoverOwn:true}});
+  assert.equal(sameDraft.id,draftId);assert.deepEqual(sameDraft.fields,record.fields);assert.deepEqual(sameDraft.files,record.files);assert.equal(sameDraft.version,record.version);
+  await api('/api/v1/inspection-drafts/'+draftId+'/heartbeat',{method:'POST',token:a.token,editor:oldEditor,body:{},status:409});
+  await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:a.token,editor:oldEditor,body:{}});
+  record=await api('/api/v1/inspection-drafts/'+draftId,{method:'PUT',token:a.token,editor:a.editor,body:{organizationId:org.id,version:record.version,fields:{...record.fields,ownerAddress:'Isolated resume cycle '+cycle}}});
+  assert.equal(record.files.primary_cylinder.checksum,crypto.createHash('sha256').update(original).digest('hex'));
+ }
  const busy=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:b.token,editor:b.editor,body:{},status:409});assert.equal(busy.code,'DRAFT_IN_USE');
  await api('/api/v1/inspection-drafts/'+draftId+'/release',{method:'POST',token:a.token,editor:a.editor,body:{}});
  record=await api('/api/v1/inspection-drafts/'+draftId+'/claim',{method:'POST',token:b.token,editor:b.editor,body:{}});
@@ -58,7 +77,7 @@ async function api(route,{token,editor,body,method='GET',status}={}){
  assert.equal(await db.inspection.count({where:{id:draftId}}),0);
  assert.equal(await db.inspectionDraft.count({where:{id:draftId}}),0);
  const engine=await fetch(process.env.IDENTITY_ENGINE_URL+'/health');const health=await engine.json();assert(health.ready&&health.liveness);
- console.log(JSON.stringify({sandboxHealthy:true,database:name,webAndAdminBanner:true,drafts:'real API save, exact original bytes, conflict, release, colleague continuation and same UUID verified',productionDataCopied:false,inspectorVideoRequired:videoRequired,independentIdentityEngine:true}));
+ console.log(JSON.stringify({sandboxHealthy:true,database:name,webAndAdminBanner:true,drafts:'real API save, exact original bytes, conflict, release, colleague continuation and same UUID verified',productionDataCopied:false,ownEditorRecoveries:100,newLoginRecovery:true,staleEditorsFenced:true,inspectorVideoRequired:videoRequired,independentIdentityEngine:true}));
 })().catch(error=>{console.error('Sandbox verification failed:',error.message);process.exitCode=1;}).finally(async()=>{
  for(const token of sessions){try{await api('/api/v1/auth/logout',{method:'POST',token,body:{},status:201});}catch{}}
  if(uid.length){await db.inspectionDraft.deleteMany({where:{id:draftId,userId:{in:uid}}});await db.storageObject.deleteMany({where:{createdById:{in:uid}}});await db.auditLog.updateMany({where:{actorId:{in:uid}},data:{actorId:null}});await db.user.deleteMany({where:{id:{in:uid},fullName:'Автотест изолированного контура'}});

@@ -574,6 +574,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (!mounted || currentUser?.id != owner || _activeEditingDraftId != id) {
         return;
       }
+      if (!_openingDraft && (!_canRecover || screen < 15 || screen > 23)) {
+        unawaited(_releaseDraftEditor(owner, id));
+        return;
+      }
       try {
         await repositories.inspections.claimDraft(id, heartbeat: true);
       } catch (error) {
@@ -1497,7 +1501,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       if (kIsWeb && _remoteDraftIds.contains(draft.id)) {
         _ensureDraftToken(owner, draft.id);
-        final record = await repositories.inspections.claimDraft(draft.id);
+        final record = await repositories.inspections.claimDraft(
+          draft.id,
+          takeoverOwn: true,
+        );
         if (!mounted ||
             currentUser?.id != owner ||
             intent != _inspectionIntent) {
@@ -1716,7 +1723,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         await _draftReleases[storedId];
         if (!current()) return false;
         _ensureDraftToken(owner, storedId);
-        final record = await repositories.inspections.claimDraft(storedId);
+        final record = await repositories.inspections.claimDraft(
+          storedId,
+          takeoverOwn: true,
+        );
         if (!current()) {
           await repositories.inspections.releaseDraft(storedId);
           return false;
