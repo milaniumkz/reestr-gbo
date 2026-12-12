@@ -844,13 +844,19 @@ class InspectionRepository {
       })
       .timeout(const Duration(seconds: 20))
       .then(_api.rememberDraftLease);
-  Future<void> releaseDraft(String id) async {
+  Future<void> releaseDraft(String id, {String? editorToken}) async {
     await retryDraftTransport(
       () => _api
-          .postJson('/inspection-drafts/$id/release', {})
+          .postJson(
+            '/inspection-drafts/$id/release',
+            {},
+            extraHeaders: {'X-Draft-Editor': ?editorToken},
+          )
           .timeout(const Duration(seconds: 15)),
     );
-    _api.forgetDraftLease(id);
+    if (editorToken == null || _api.draftEditorTokens[id] == editorToken) {
+      _api.forgetDraftLease(id);
+    }
   }
 
   Future<Map<String, dynamic>> draft(String id) => _api

@@ -114,7 +114,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
   await page.reload();await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
   await until(async()=>{const r=await page.evaluate(({owner,id})=>window.ersiInspectionRecovery.read(owner,id),{owner,id});return r&&r.files.length===3});
   await page.waitForFunction(()=>window.ersiWebPushAvailable===true);await page.waitForTimeout(300);
-  await page.getByText('ПАКЕТ ДОКУМЕНТОВ',{exact:true}).first().waitFor();
+  await page.getByText('СРОК ДЕЙСТВИЯ СВИДЕТЕЛЬСТВА',{exact:true}).first().waitFor();
   assert.equal(uploads.size,3);for(const n of uploads.values())assert.equal(n,1);
   console.log('PASS browser restoration without the tab pointer recovers the same draft and accepted originals without duplicate uploads');
  }catch(e){console.error('BODY',await page.locator('body').innerText());await page.screenshot({path:'/tmp/camera-native-failure.png'});throw e;}finally{await browser.close()}
