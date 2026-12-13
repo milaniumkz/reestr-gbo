@@ -127,6 +127,13 @@ jobs:
           npx --no-install prisma migrate deploy
           npx --no-install prisma generate
           npx --no-install tsx scripts/test-atomic-draft.ts
+      - name: Verify 12 explicit inspector, quality and leader boundaries
+        run: |
+          set -euo pipefail
+          npm test -- --runInBand --runTestsByPath src/inspections/inspections.service.spec.ts \
+            --testNamePattern '(does not allow legacy manager membership to approve inspection|does not allow global admin roles to approve without organization leader membership|does not approve inspections before they are submitted|rejects a number occupied by another certificate before updating anything|allows assigned quality control to correct business data while keeping original reports|does not allow inspectors or completed reviews to use quality editing|returns a quality task to inspector editing without losing documents or reserving its own number|lets only one quality employee claim an inspection and exposes who opened it|requires inspector -> uploaded certificate \+ confirmation -> leader -> registry|rejects confirmation without an upload by quality control|routes a manager return to quality and permits quality-only corrections without involving inspector|does not let an inspector bypass quality or impersonate a manager return)$' \
+            --json --outputFile "$RUNNER_TEMP/ersi-role-boundaries.json"
+          node -e 'const r=require(process.argv[1]); if(r.numPassedTests!==12||r.numFailedTests!==0) process.exit(1); console.log("ROLE_BOUNDARIES_PASSED="+r.numPassedTests)' "$RUNNER_TEMP/ersi-role-boundaries.json"
       - name: Repeat 50 parallel synthetic inspector checkpoints and atomic retries
         run: |
           set -euo pipefail
