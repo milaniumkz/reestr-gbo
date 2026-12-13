@@ -816,12 +816,6 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     const extension = pdf ? 'pdf' : (file.originalname.split(".").pop()?.toLowerCase() ?? "bin");
     const objectKey = `inspections/${id}/${type}-${randomUUID()}.${extension}`;
     const checksum = createHash("sha256").update(file.buffer).digest("hex");
-    const storedObject=await this.storage.putObject({
-      key: objectKey,
-      body: file.buffer,
-      contentType: pdf ? "application/pdf" : file.mimetype,
-      createdById: user?.sub,
-    });
     const photoData = {
         inspectionId: id,
         ...moderation,
@@ -840,8 +834,19 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
       const locked = await tx.inspection.update({where:{id},data:{updatedAt:new Date()}});
       if (locked.status !== inspection.status || locked.secondCylinderSerial !== inspection.secondCylinderSerial || locked.usesTwoCylinders !== inspection.usesTwoCylinders) throw new ConflictException("Инспекция изменилась. Обновите данные перед загрузкой");
       if (!admin && locked.status === "submitted" && locked.qualityReviewerId !== user!.sub) throw new ConflictException("Инспекцию уже проверяет другой сотрудник");
-      const existing = await tx.inspectionPhoto.findFirst({where:{inspectionId:id,type,checksum,cylinderSerial:photoData.cylinderSerial},orderBy:{createdAt:"desc"}});
+      // Check under the parent lock before a physical write: retries after a
+      // lost acknowledgement must not allocate a second copy of the original.
+      const existing = !admin
+        ? await tx.inspectionPhoto.findFirst({where:{inspectionId:id,type,checksum,cylinderSerial:photoData.cylinderSerial},orderBy:{createdAt:"desc"}})
+        : null;
+      const storeOriginal = () => this.storage.putObject({
+        key: objectKey,
+        body: file.buffer,
+        contentType: pdf ? "application/pdf" : file.mimetype,
+        createdById: user?.sub,
+      }, tx);
       if (admin) {
+        const storedObject = await storeOriginal();
         const before = await tx.inspectionPhoto.findMany({where:{inspectionId:id,type}});
         // Files remain in storage and their previous metadata is retained in the audit.
         await tx.inspectionPhoto.deleteMany({where:{inspectionId:id,type}});
@@ -865,9 +870,11 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
           if(moderation.moderationStatus==='manual_review')await notifyPhotoReview(tx,id,user?.sub);
         }
         if (isCertificate && !locked[qualityUploadField]) await tx.inspection.update({where:{id},data:{[qualityUploadField]:new Date()}});
-        await tx.auditLog.create({data:{actorId:user?.sub,action:"inspection.photo.duplicate_ignored",entity:"inspection",entityId:id,metadata:{photoId:existing.id,fileId:storedObject.id,type,checksum,lat,lng}}});
+        const original = await tx.storageObject.findUnique({where:{objectKey:existing.objectKey},select:{id:true}});
+        await tx.auditLog.create({data:{actorId:user?.sub,action:"inspection.photo.duplicate_ignored",entity:"inspection",entityId:id,metadata:{photoId:existing.id,fileId:original?.id??null,objectKey:existing.objectKey,type,checksum,lat,lng}}});
         return passportSlot ? {...existing,documentVerification:documentVerification ?? null,...moderation,moderationReason:moderation.moderationReason ?? null} : labelSlot ? {...existing,...moderation,moderationReason:moderation.moderationReason ?? null} : existing;
       }
+      const storedObject = await storeOriginal();
       if(['cylinder_label','cylinder_label_2'].includes(type)) {
         // One current photo per cylinder label. Stored originals/audit history remain.
         await tx.inspectionPhoto.deleteMany({where:{inspectionId:id,type,cylinderSerial:photoData.cylinderSerial}});
@@ -883,7 +890,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
       if(moderation.moderationStatus==='manual_review')await notifyPhotoReview(tx,id,user?.sub);
       await tx.auditLog.create({data:{actorId:user?.sub,action:"inspection.photo.upload",entity:"inspection",entityId:id,metadata:{photoId:saved.id,fileId:storedObject.id,type,objectKey,lat,lng}}});
       return saved;
-    });
+    }, {timeout: 20000});
     return photo;
   }
 

@@ -19,8 +19,7 @@ Future<T> retryDraftTransport<T>(
     try {
       return await operation();
     } catch (error) {
-      final transient = isDraftTransportFailure(error);
-      if (!transient || attempt >= 2) rethrow;
+      if (!isDraftTransportFailure(error) || attempt >= 2) rethrow;
       await (wait ?? Future<void>.delayed)(
         Duration(milliseconds: attempt == 0 ? 750 : 2000),
       );

@@ -17,6 +17,11 @@ class PasswordLoginResult {
   final String? passwordChangeToken;
 }
 
+/// A saved credential exists, but the server has not verified it yet.
+class SessionRestoreUnavailable implements Exception {
+  const SessionRestoreUnavailable();
+}
+
 class AuthRepository {
   AuthRepository(this._api);
 
@@ -172,9 +177,7 @@ class AuthRepository {
         return null;
       }
     }
-    final accessToken = prefs.getString('accessToken');
     final refreshToken = prefs.getString('refreshToken');
-    if (accessToken != null) _api.setAccessToken(accessToken);
     if (refreshToken == null) return null;
     try {
       final response = await _api.postJson('/auth/refresh', {
@@ -189,6 +192,13 @@ class AuthRepository {
       if (error.statusCode == 401 || error.statusCode == 403) {
         await _api.invalidateSession();
         await clearLocalSession();
+        return null;
+      }
+      if (error.statusCode == 0 ||
+          error.statusCode == 408 ||
+          error.statusCode == 429 ||
+          error.statusCode >= 500) {
+        throw const SessionRestoreUnavailable();
       }
       return null;
     } catch (_) {
@@ -753,6 +763,57 @@ class InspectionRepository {
     if (confirmed(actual)) return actual;
     throw StateError(
       'Инспекция осталась в черновике и не отправлена в отдел качества. Повторите отправку.',
+    );
+  }
+
+  /// Quality and management screens use the actual result without reloading
+  /// the whole queue. If the response was interrupted, confirm by inspection ID.
+  Future<InspectionSummary> confirmInspectionTransition(
+    String id, {
+    required String action,
+    required Set<String> expected,
+    bool? confirmed,
+    bool requireIssuedCertificate = false,
+  }) async {
+    bool matches(InspectionSummary item) =>
+        item.id == id &&
+        expected.contains(item.status) &&
+        (!requireIssuedCertificate || item.certificateIssuedAt.isNotEmpty);
+    Future<InspectionSummary?> readProof() async {
+      // A weak phone can still have older photo/queue reads in flight. Give
+      // the proof read time to arrive, then retry only that harmless read.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final record = await detail(
+            id,
+          ).timeout(Duration(seconds: attempt == 0 ? 35 : 20));
+          return matches(record) ? record : null;
+        } catch (error) {
+          if (!isDraftTransportFailure(error) || attempt == 1) rethrow;
+        }
+      }
+      return null;
+    }
+
+    try {
+      final result = await setStatus(
+        id,
+        action,
+        confirmed: confirmed,
+      ).timeout(const Duration(seconds: 35));
+      if (matches(result)) return result;
+    } catch (error, stack) {
+      try {
+        final record = await readProof();
+        if (record != null) return record;
+      } catch (_) {}
+      Error.throwWithStackTrace(error, stack);
+    }
+    final record = await readProof();
+    if (record != null) return record;
+    throw const ApiException(
+      409,
+      'Сервер не подтвердил новый этап инспекции. Обновите данные и повторите действие.',
     );
   }
 
