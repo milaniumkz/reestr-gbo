@@ -80,6 +80,118 @@ jobs:
           hard=$(date -u -d '2026-12-13 19:00:00' +%s)
           budget=$(( $(date -u +%s) + 4800 ))
           if [ "$budget" -lt "$hard" ]; then hard=$budget; fi
+          if [ $((hard - $(date -u +%s))) -ge 665 ]; then
+            echo "Cold-authenticated restart: loopback with slow profile and four controlled refresh conditions"
+            cat >"$RUNNER_TEMP/qa-cold-auth-generate.cjs" <<'GBO_COLD_AUTH'
+          'use strict';
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const cp=require('node:child_process');
+          const file='scripts/browser/server_drafts.test.cjs';
+          const output='scripts/browser/qa-cold-auth-restart.test.cjs';
+          const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          assert.equal(git('rev-parse','HEAD^{tree}'),'520dd7ada5ee788d1925a3e4398c44f6daf240ed');
+          assert.equal(git('hash-object',file),'394b51a70d98e00f7ea835b966204fa691ca5616');
+          const mappings=[
+            [
+              "--no-sandbox']});const rows",
+              "--no-sandbox','--disable-background-networking','--disable-sync','--no-default-browser-check','--no-first-run','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--proxy-server=http://127.0.0.1:9','--proxy-bypass-list=127.0.0.1;localhost']});const rows"
+            ],
+            [
+              "let submissions=0,exitReleases=0;",
+              "let submissions=0,exitReleases=0,refreshFailure=null,privateDuringReconnect=0,unverifiedRefreshAuth=0,failedRefreshRequests=0,requireRefreshValidation=false;"
+            ],
+            [
+              "await c.route(url=>url.pathname.startsWith('/api/v1/')",
+              "await c.route('**/*',async route=>{const u=new URL(route.request().url());if(u.protocol==='http:'&&u.origin===origin)return route.fallback();return route.abort('blockedbyclient');});\n await c.route(url=>url.pathname.startsWith('/api/v1/')"
+            ],
+            [
+              " if(path==='/auth/refresh')value=",
+              " if(owner === 'inspector-a' && requireRefreshValidation) {\n  if(path === '/auth/refresh') {\n   if(refreshFailure===null){\n    requireRefreshValidation=false;\n    return route.fulfill({status:200,json:{accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}}});\n   }\n   failedRefreshRequests++;\n   if(r.headers().authorization)unverifiedRefreshAuth++;\n   if(refreshFailure === 'abort') return route.abort('internetdisconnected');\n   return route.fulfill({status:refreshFailure,contentType:'application/json',body:'{}'});\n  }\n  if(['/inspection-drafts','/inspections','/organizations','/auth/identity/status'].some(prefix=>path===prefix||path.startsWith(prefix+'/'))) privateDuringReconnect++;\n }\n if(path==='/auth/refresh')value="
+            ],
+            [
+              " const a=await device('inspector-a'),p=await a.newPage();",
+              " const a=await device('inspector-a');let p=await a.newPage();"
+            ],
+            [
+              " console.log('PASS release update handshake waits for the private draft and original bytes to be saved');",
+              " console.log('PASS release update handshake waits for the private draft and original bytes to be saved');\n // Legitimate existing session in a closed tab; launch a fresh tab but retain\n // the browser profile/IndexedDB. The loopback shell is reachable. Block only\n // the auth refresh so cached credentials cannot initiate private requests.\n let coldPage=p;\n for(const mode of ['abort',408,429,503]){\n  const next=await a.newPage();\n  await coldPage.close();\n  refreshFailure=mode;\n  requireRefreshValidation=true;\n  privateDuringReconnect=0;\n  unverifiedRefreshAuth=0;\n  failedRefreshRequests=0;\n  await next.goto(origin+'/');\n  await ready(next);\n  await next.getByText('Ожидаем соединение',{exact:false}).waitFor({timeout:15000});\n  assert(failedRefreshRequests>=1,'fault was not observed by the refresh endpoint');\n  assert.equal(privateDuringReconnect,0,'private API queried while refresh was unverified');\n  assert.equal(unverifiedRefreshAuth,0,'cached bearer was sent on refresh');\n  assert.equal(await next.getByText('ЧЕРНОВИКИ ОРГАНИЗАЦИИ',{exact:true}).count(),0,'private draft UI shown before auth verification');\n  refreshFailure=null;\n  if(mode!==503) await next.getByText('Повторить проверку',{exact:false}).click();\n  await until(async()=>await next.evaluate(({id})=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId===id,{id:first}));\n  const stable=await next.evaluate(async ({id})=>{\n   const r=await window.ersiInspectionRecovery.read('inspector-a',id);\n   const f=JSON.parse(r.fields);\n   return {id:f.localDraftId,step:f.screen,owner:f.ownerName,bytes:Array.from(r.files.find(v=>v.type==='primary_tech').bytes)};\n  },{id:first});\n  assert.equal(requireRefreshValidation,false,'no refreshed session response');\n  assert.equal(privateDuringReconnect,0,'a private request preceded the successful refresh response');\n  assert.equal(stable.id,first);\n  assert.equal(stable.step,20);\n  assert.equal(stable.owner,'FIRST DRAFT');\n  assert.deepEqual(Buffer.from(stable.bytes),original);\n  assert.equal(submissions,0);\n  coldPage=next;\n  console.log('PASS cold refresh '+mode+': same UUID, step 20, owner and exact original, zero private calls before revalidation');\n }\n p=coldPage;"
+            ],
+            [
+              " await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));",
+              " const releasesBeforeBfCache=exitReleases;\n await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));"
+            ],
+            [
+              "assert.equal(exitReleases,1);",
+              "assert.equal(exitReleases,releasesBeforeBfCache+1);"
+            ],
+            [
+              "assert.equal(exitReleases,2);",
+              "assert.equal(exitReleases,releasesBeforeBfCache+2);"
+            ],
+            [
+              "await browser.newContext()",
+              "await browser.newContext({locale:'ru-RU',serviceWorkers:'block'})"
+            ],
+            [
+              "url=>url.pathname.startsWith('/api/v1/')",
+              "url=>url.origin===origin&&url.pathname.startsWith('/api/v1/')"
+            ],
+            [
+              "await c.addInitScript(owner=>{for(",
+              "await c.addInitScript(owner=>{if(localStorage.getItem('ersi-qa-fixture-seeded'))return;localStorage.setItem('ersi-qa-fixture-seeded','1');for("
+            ]
+          ];
+          let contents=fs.readFileSync(file,'utf8');
+          for(const [from,to] of mappings) {
+            assert.equal(contents.split(from).length,2,'fixture source anchor changed: '+from);
+            contents=contents.replace(from,()=>to);
+          }
+          // Limit prevalidation observation to the new tab; old keepalive is separate.
+          for(const [from,to] of [
+            [
+              "failedRefreshRequests=0,requireRefreshValidation=false;",
+              "failedRefreshRequests=0,requireRefreshValidation=false,coldObservedPage=null;"
+            ],
+            [
+              " await c.route('**/*',async route=>",
+              " function observedColdRequest(req){if(owner!=='inspector-a'||!coldObservedPage)return false;try{return req.frame().page()===coldObservedPage;}catch{return false;}}\n c.on('request',req=>{if(!requireRefreshValidation||!observedColdRequest(req))return;const u=new URL(req.url());if(u.origin===origin&&['/api/v1/inspection-drafts','/api/v1/inspections','/api/v1/organizations','/api/v1/auth/identity/status'].some(p=>u.pathname===p||u.pathname.startsWith(p+'/')))privateDuringReconnect++;});\n c.on('response',response=>{if(!requireRefreshValidation||refreshFailure!==null||response.status()!==200||!observedColdRequest(response.request()))return;const u=new URL(response.url());if(u.origin===origin&&u.pathname==='/api/v1/auth/refresh')requireRefreshValidation=false;});\n await c.route('**/*',async route=>"
+            ],
+            [
+              " if(owner === 'inspector-a' && requireRefreshValidation) {",
+              " if(observedColdRequest(r) && requireRefreshValidation) {"
+            ],
+            [
+              "    requireRefreshValidation=false;\n    return route.fulfill",
+              "    return route.fulfill"
+            ],
+            [
+              "  if(['/inspection-drafts','/inspections','/organizations','/auth/identity/status'].some(prefix=>path===prefix||path.startsWith(prefix+'/'))) privateDuringReconnect++;\n",
+              ""
+            ],
+            [
+              "  refreshFailure=mode;\n  requireRefreshValidation=true;",
+              "  coldObservedPage=next;\n  refreshFailure=mode;\n  requireRefreshValidation=true;"
+            ],
+            [
+              " p=coldPage;",
+              " p=coldPage;\n coldObservedPage=null;"
+            ]
+          ]) {
+            assert.equal(contents.split(from).length,2,'observer source anchor changed: '+from);
+            contents=contents.replace(from,()=>to);
+          }
+          new Function('require','process',contents);
+          fs.writeFileSync(output,contents,{flag:'wx'});
+          console.log('QA-only fixture generated and syntax checked:',output);
+          GBO_COLD_AUTH
+            node "$RUNNER_TEMP/qa-cold-auth-generate.cjs"
+            node --check scripts/browser/qa-cold-auth-restart.test.cjs
+            export GBO_QA_PROFILE=slow
+            time timeout 660 node scripts/browser/qa-cold-auth-restart.test.cjs
+          else
+            echo "Cutoff guard: not enough time for cold-authenticated restart batch"
+          fi
           wave=0
           while [ "$(date -u +%s)" -lt "$hard" ]; do
             wave=$(( wave + 1 ))
