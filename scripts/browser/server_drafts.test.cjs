@@ -2,7 +2,7 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 let origin;
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map(),leases=new Map();let submissions=0,exitReleases=0;
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map(),leases=new Map();let submissions=0,exitReleases=0,refreshFailure=null,privateDuringReconnect=0,unverifiedRefreshAuth=0;
 // Unload keepalive must use a real socket: browser request interception can
 // cancel a paused request when the document is destroyed.
 const http=require('node:http'),fs=require('node:fs'),pathTools=require('node:path');
@@ -23,6 +23,14 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));origin='http://127.0.0.1:'+
 
 async function device(owner){const c=await browser.newContext();await c.addInitScript(owner=>{for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
  await c.route(url=>url.pathname.startsWith('/api/v1/')&&!/^\/api\/v1\/inspection-drafts\/[^/]+\/release$/.test(url.pathname),async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
+ if(owner === 'inspector-a' && refreshFailure !== null) {
+  if (path === '/auth/refresh') {
+   if(r.headers().authorization)unverifiedRefreshAuth++;
+   if(refreshFailure === 'abort') return route.abort('internetdisconnected');
+   return route.fulfill({status:refreshFailure,contentType:'application/json',body:'{}'});
+  }
+  if(path.startsWith('/inspection-drafts') || path==='/organizations') privateDuringReconnect++;
+ }
  if(path==='/auth/refresh')value={accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}};
  if(path==='/auth/identity/status')value={required:true,verified:true};
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
@@ -52,7 +60,7 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
 async function ready(page){await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());await page.waitForTimeout(700);}
 async function until(fn){for(let n=0;n<150;n++){if(await fn())return;await new Promise(r=>setTimeout(r,100));}throw Error('Timed out waiting for draft synchronization');}
 try{
- const a=await device('inspector-a'),p=await a.newPage();p.on('pageerror',e=>console.error('PAGEERROR',e.message));await p.goto(origin+'/not-found.html');
+ const a=await device('inspector-a');let p=await a.newPage();p.on('pageerror',e=>console.error('PAGEERROR',e.message));await p.goto(origin+'/not-found.html');
  const original=Buffer.from(await p.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=800;const x=c.getContext('2d');x.fillStyle='#eeeece';x.fillRect(0,0,1200,800);x.fillStyle='#303030';for(let y=30;y<750;y+=35)x.fillRect(30,y,900,5);return c.toDataURL('image/jpeg',.95).split(',')[1]}),'base64');
  await require('./seed_active_recovery.cjs')(p);
  await p.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector-a',JSON.stringify({localDraftId:arg.id,screen:20,organizationId:arg.org,ownerName:'FIRST DRAFT',inspectionCertificateNumber:'777',techPassportPhotoName:'original.jpg'}),[{type:'primary_tech',bytes:new Uint8Array(arg.bytes),version:1}]),{id:first,org,bytes:Array.from(original)});
@@ -66,6 +74,34 @@ try{
  }));
  assert.equal(saved.ok,true);assert.deepEqual(blobs.get(first+'/primary_tech'),original);assert.equal(submissions,0);
  console.log('PASS release update handshake waits for the private draft and original bytes to be saved');
+ // Keep the origin reachable (the shell already loaded) but break the API at
+ // cold start, then prove that no previously cached credentials were trusted.
+ let coldPage=p;
+ for(const mode of ['abort',408,429,503]){
+  const p2=await a.newPage();
+  await coldPage.close();
+  refreshFailure=mode;
+  await p2.goto(origin+'/');
+  await ready(p2);
+  await p2.getByText('Ожидаем соединение',{exact:false}).waitFor({timeout:15000});
+  assert.equal(privateDuringReconnect,0);
+  assert.equal(unverifiedRefreshAuth,0);
+  assert.equal(await p2.getByText('ЧЕРНОВИКИ ОРГАНИЗАЦИИ',{exact:true}).count(),0);
+  refreshFailure=null;
+  if(mode !== 503) await p2.getByText('Повторить проверку',{exact:false}).click();
+  await until(async()=>await p2.evaluate(({id})=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId===id,{id:first}));
+  const stable=await p2.evaluate(async({id})=>{
+   const r=await window.ersiInspectionRecovery.read('inspector-a',id);
+   return {step:JSON.parse(r.fields).screen,bytes:Array.from(r.files.find(f=>f.type==='primary_tech').bytes)};
+  },{id:first});
+  assert.equal(stable.step,20);
+  assert.deepEqual(Buffer.from(stable.bytes),original);
+  assert.equal(submissions,0);
+  coldPage=p2;
+  console.log('PASS cold editor with transient refresh '+mode+': same draft, exact photo and step, no private attempt until verified');
+ }
+ // The remaining checks use the same active page and durable editor.
+ p=coldPage;
  await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByText('ЧЕРНОВИКИ ОРГАНИЗАЦИИ',{exact:true}).waitFor();
  await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
  await p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true}).click();await p.keyboard.type('SECOND DRAFT');await p.keyboard.press('Tab');
@@ -90,14 +126,15 @@ try{
  await until(async()=>{const r=await peerPage.evaluate(async()=>window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111'));return r&&r.files.some(f=>f.type==='primary_tech')});
  const peerOriginal=await peerPage.evaluate(async()=>Array.from((await window.ersiInspectionRecovery.read('inspector-b','11111111-1111-4111-8111-111111111111')).files.find(f=>f.type==='primary_tech').bytes));
  assert.deepEqual(Buffer.from(peerOriginal),original);
+ const releasesBeforeBfCache=exitReleases;
  await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
- await until(()=>!leases.has(first));assert.equal(exitReleases,1);
+ await until(()=>!leases.has(first));assert.equal(exitReleases,releasesBeforeBfCache+1);
  await peerPage.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
  await until(()=>leases.get(first)?.owner==='inspector-b');
  await until(async()=>peerPage.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null')?.draftId==='11111111-1111-4111-8111-111111111111'));
  await peerPage.waitForTimeout(500);
  await peerPage.goto(origin+'/not-found.html');
- await until(()=>!leases.has(first));assert.equal(exitReleases,2);
+ await until(()=>!leases.has(first));assert.equal(exitReleases,releasesBeforeBfCache+2);
  console.log('PASS leaving the actual page releases its exact lease with keepalive; BFCache and later claims remain protected');
  assert.equal(rows.get(first).userId,'inspector-a');assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');assert.equal(submissions,0);
  console.log('PASS same-organization colleague claims the same UUID after release, restores exact original photo, and saves without duplicate records');
