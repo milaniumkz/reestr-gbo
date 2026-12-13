@@ -192,6 +192,103 @@ jobs:
           else
             echo "Cutoff guard: not enough time for cold-authenticated restart batch"
           fi
+          cat >"$RUNNER_TEMP/qa-observe-controlled-generate.cjs" <<'GBO_DRAFT_DIAG'
+          'use strict';
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const cp=require('node:child_process');
+          const file='scripts/browser/server_drafts.test.cjs';
+          const output='scripts/browser/qa-observe-new-draft.test.cjs';
+          const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          assert.equal(git('rev-parse','HEAD^{tree}'),'520dd7ada5ee788d1925a3e4398c44f6daf240ed');
+          assert.equal(git('hash-object',file),'394b51a70d98e00f7ea835b966204fa691ca5616');
+          let base=fs.readFileSync(file,'utf8');
+          function once(from,to) {
+            assert.equal(base.split(from).length,2,'fixture source anchor changed: '+from);
+            base=base.replace(from,()=>to);
+          }
+          const start=" await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();";
+          once(start, [
+            " const draftInputObservedAt=Date.now(), draftInputWire=[];",
+            " const summarizeDraftRequest=req=>{const u=new URL(req.url());if(u.origin!==origin||!u.pathname.startsWith('/api/v1/inspection-drafts'))return null;let fields={};try{fields=req.postDataJSON()?.fields??{};}catch{};return {route:u.pathname.split('/').length===5?'one-draft':u.pathname.split('/').at(-1),method:req.method(),matchesName:fields.ownerName==='SECOND DRAFT',nameLen:String(fields.ownerName??'').length};};",
+            " const observeWire=(req,status)=>{const v=summarizeDraftRequest(req);if(v&&draftInputWire.length<48)draftInputWire.push({...v,status,ms:Date.now()-draftInputObservedAt});};",
+            " p.on('request',r=>observeWire(r,'out'));p.on('response',x=>observeWire(x.request(),x.status()));",
+            " await p.evaluate(()=>{window.__ersiQaObservedInput=[];for(const kind of ['focusin','input','focusout'])document.addEventListener(kind,event=>{const type=event.target?.tagName;if(!['INPUT','TEXTAREA'].includes(type)||window.__ersiQaObservedInput.length>=48)return;window.__ersiQaObservedInput.push({kind,length:String(event.target.value??'').length,expected:event.target.value==='SECOND DRAFT'});},true);});",
+            start
+          ].join('\n'));
+          const wait=" await until(()=>[...rows.values()].some(x=>x.fields.ownerName==='SECOND DRAFT'));";
+          once(wait, [
+            " try {",
+            wait,
+            " } catch (error) {",
+            "  let state=null;try {state=await p.evaluate(async () => {const active=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null');const s=active?.draftId?await window.ersiInspectionRecovery.read('inspector-a',active.draftId):null;const f=s?JSON.parse(s.fields):{};return {hasActive:!!active?.draftId,hasLocal:!!s,step:f.screen??null,localNameLen:String(f.ownerName??'').length,localNameMatches:f.ownerName==='SECOND DRAFT',input:window.__ersiQaObservedInput??[],hasVisibleName:[...document.querySelectorAll('input,textarea')].some(e=>e.value==='SECOND DRAFT')};});}catch(e){state={probeError:e.name};}",
+            "  console.error('QA_DRAFT_TIMEOUT '+JSON.stringify({state,wire:draftInputWire,fixtureServer:[...rows.entries()].map(([id,row])=>({isOriginal:id===first,nameLen:String(row.fields.ownerName??'').length,matchesName:row.fields.ownerName==='SECOND DRAFT',version:row.version,step:row.fields.screen})),submissions}));",
+            "  throw error;",
+            " }"
+          ].join('\n'));
+          const profile=" await p.getByText('ПРОФИЛЬ',{exact:true}).last().click();await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();await p.getByText('ЧЕРНОВИКИ ОРГАНИЗАЦИИ',{exact:true}).waitFor();";
+          once("let submissions=0,exitReleases=0;", "let submissions=0,exitReleases=0;\n const holdOldRelease=process.env.ERSI_QA_OLD_RELEASE_HOLD==='1';let oldReleaseArmed=false,firstOldReleaseAt=0,oldReleaseReplyAt=0,oldReleaseRequests=0;");
+          once(profile," if(holdOldRelease)oldReleaseArmed=true;\n"+profile);
+          const releaseAnchor="   if(body.leaseExpiresAt){";
+          once(releaseAnchor,[
+            "   if(holdOldRelease&&oldReleaseArmed&&id===first&&owner==='inspector-a'&&!body.leaseExpiresAt){",
+            "    const at=Date.now(); oldReleaseRequests++; if(!firstOldReleaseAt)firstOldReleaseAt=at;",
+            "    const waitFor=Math.max(0,firstOldReleaseAt+18000-at);",
+            "    if(waitFor)await new Promise(r=>setTimeout(r,waitFor));",
+            "    const current=leases.get(id);",
+            "    if(current?.owner===owner&&current?.token===token)leases.delete(id);",
+            "    if(!oldReleaseReplyAt)oldReleaseReplyAt=Date.now();",
+            "    res.setHeader('Content-Type','application/json');res.end('{\"ok\":true}');return;",
+            "   }",
+            releaseAnchor
+          ].join('\n'));
+          const key="await p.keyboard.type('SECOND DRAFT');await p.keyboard.press('Tab');";
+          once(key,[
+            "await p.keyboard.type('SECOND DRAFT');",
+            " let controlledNewDraft=null, controlledLocalAt=0;",
+            " if(holdOldRelease) {",
+            "  assert(await p.evaluate(()=>document.activeElement?.value==='SECOND DRAFT'),'typed name was not in the focused field before Tab');",
+            "  await until(()=>firstOldReleaseAt>0);",
+            " }",
+            " await p.keyboard.press('Tab');",
+            " if(holdOldRelease) {",
+            "  await until(async()=>{controlledNewDraft=await p.evaluate(async old=>{const a=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null');if(!a?.draftId||a.draftId===old)return null;const r=await window.ersiInspectionRecovery.read('inspector-a',a.draftId);if(!r)return null;const f=JSON.parse(r.fields);return f.ownerName==='SECOND DRAFT'&&f.screen===15&&f.localDraftId===a.draftId?a.draftId:null;},first);return !!controlledNewDraft;});",
+            "  controlledLocalAt=Date.now();",
+            "  assert.equal(oldReleaseReplyAt,0,'the new local snapshot appeared only after the old release response');",
+            "  assert.equal(submissions,0);",
+            " }"
+          ].join('\n'));
+          const waitForSecond=" await until(()=>[...rows.values()].some(x=>x.fields.ownerName==='SECOND DRAFT'));";
+          once(waitForSecond, [
+            " if(!holdOldRelease)await until(()=>[...rows.entries()].some(([id,x])=>id!==first&&x.fields.ownerName==='SECOND DRAFT'));",
+            " else {",
+            "  const bound=Date.now()+55000;",
+            "  while((!oldReleaseReplyAt||rows.get(controlledNewDraft)?.fields.ownerName!=='SECOND DRAFT')&&Date.now()<bound) await new Promise(r=>setTimeout(r,100));",
+            "  assert.equal(rows.get(controlledNewDraft)?.fields.ownerName,'SECOND DRAFT','distinct draft did not synchronize after releasing the other lease');",
+            "  assert(oldReleaseReplyAt-firstOldReleaseAt>=15000,'delay did not exceed the original fixture threshold');",
+            "  assert.equal([...rows.entries()].filter(([id,x])=>id!==first&&x.fields.ownerName==='SECOND DRAFT').length,1);",
+            "  assert.equal(rows.get(first).fields.ownerName,'FIRST DRAFT');assert.equal(rows.get(first).fields.screen,20);assert.deepEqual(blobs.get(first+'/primary_tech'),original);assert.equal(submissions,0);",
+            "  console.log('QA_DELAYED_RELEASE '+JSON.stringify({holdMs:oldReleaseReplyAt-firstOldReleaseAt,localReadyMs:controlledLocalAt-firstOldReleaseAt,releaseRequests:oldReleaseRequests,firstNewCheckpointMs:Date.now()-firstOldReleaseAt}));",
+            "  console.log('PASS new UUID saved locally during delayed old release; unique exact new server row converged, old step and original photo preserved');",
+            " }"
+          ].join('\n'));
+          new Function('require','process',base);
+          fs.writeFileSync(output,base,{flag:'wx'});
+          GBO_DRAFT_DIAG
+          node "$RUNNER_TEMP/qa-observe-controlled-generate.cjs"
+          node --check scripts/browser/qa-observe-new-draft.test.cjs
+          control_status=0
+          if [ $((hard - $(date -u +%s))) -ge 275 ]; then
+            echo "Controlled new draft: real 18s hold of the prior release on loopback only"
+            if GBO_QA_PROFILE=normal ERSI_QA_OLD_RELEASE_HOLD=1 timeout 270 node scripts/browser/qa-observe-new-draft.test.cjs; then
+              echo "QA_DELAYED_RELEASE_RESULT=passed"
+            else
+              control_status=$?
+              echo "QA_DELAYED_RELEASE_RESULT=failed rc=$control_status"
+            fi
+          else
+            echo "Cutoff guard: no time for controlled old lease delay"
+          fi
           wave=0
           while [ "$(date -u +%s)" -lt "$hard" ]; do
             wave=$(( wave + 1 ))
@@ -199,11 +296,14 @@ jobs:
             export GBO_QA_PROFILE
             for name in native_photo_continuation draft_transport_retry server_drafts own_draft_priority inspection_error_preservation new_inspection_navigation inspection_destination draft_explicit_retry inspection_workspace_roles; do
               left=$(( hard - $(date -u +%s) ))
-              if [ "$left" -lt 275 ]; then echo "Cutoff guard: no next case"; exit 0; fi
+              if [ "$left" -lt 275 ]; then echo "Cutoff guard: no next case"; exit "$control_status"; fi
               echo "Synthetic browser wave=$wave profile=$GBO_QA_PROFILE fixture=$name at $(date -u -Iseconds)"
-              time timeout 270 node "scripts/browser/$name.test.cjs"
+              fixture="scripts/browser/$name.test.cjs"
+              if [ "$name" = server_drafts ]; then fixture=scripts/browser/qa-observe-new-draft.test.cjs; fi
+              time timeout 270 node "$fixture"
             done
           done
+          exit "$control_status"
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 110
