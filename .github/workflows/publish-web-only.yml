@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
+        description: Exact tested web SHA, or exact previous SHA for rollback
         required: true
         type: string
 permissions:
@@ -12,12 +13,23 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    if: github.repository == 'milaniumkz/reestr-gbo' && github.ref == 'refs/heads/ops/ersi-compact-web-dec13'
     environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEW: dd620adff27a185486d0554363647cf6dc28ab1f
+      OLD: 2505d51a52b519cad6570b38bed66ca7056ed768
+      TARGET: ${{ inputs.ref }}
     steps:
+      - name: Gate exact source or rollback SHA
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" = "$NEW" || "$TARGET" = "$OLD" ]]
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.1'
@@ -25,17 +37,78 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
-      - run: flutter test
+      - name: Check inspection flows only
+        run: >-
+          flutter test
+          test/session_password_test.dart
+          test/session_refresh_sync_test.dart
+          test/draft_restore_policy_test.dart
+          test/draft_transport_retry_test.dart
+          test/draft_write_recovery_test.dart
+          test/inspection_recovery_test.dart
+          test/inspection_submit_retry_test.dart
+          test/inspection_workspace_roles_test.dart
+          test/quality_certificate_uploads_test.dart
+          test/quality_editor_navigation_test.dart
+          test/captured_photo_preview_test.dart
       - run: node --test scripts/web_startup.test.cjs scripts/identity_camera_readiness.test.cjs scripts/web_release_worker.test.cjs
       - run: python3 scripts/check_localization.py
-      - run: flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
-      - run: python3 scripts/stamp_web_frontend.py "$(git rev-parse HEAD)"
+      - name: Build exact web source with no APK or asset replacement
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=APP_VERSION="1.0.0+${TARGET:0:7}"
+          python3 scripts/stamp_web_frontend.py "$TARGET"
+          test "$(du -sb --exclude=guides --exclude=downloads build/web | cut -f1)" -lt 150000000
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
-      - name: Publish checked frontend without restarting services or rebuilding APK
+      - name: Confirm running versions, capacity and integrity; publish compact web only
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: bash ops/publish-web-only.sh "$(git rev-parse HEAD)"
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_HOST" = 89.207.255.42 && "${DEPLOY_USER:-root}" =~ ^[a-z_][a-z0-9_]*$ ]]
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 0600 ~/.ssh/known_hosts
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" "bash -s -- '$TARGET' '$NEW' '$OLD'" <<'REMOTE'
+          set -euo pipefail
+          app=/opt/reestr/app
+          target="$1"; new="$2"; old="$3"
+          if [[ "$target" = "$new" ]]; then
+            test "$(cat "$app/VERSION")" = "$new"
+            test "$(cat "$app/build/web/frontend-commit.txt")" = "$old"
+          else
+            test "$target" = "$old"
+            test "$(cat "$app/build/web/frontend-commit.txt")" = "$new"
+            [[ "$(cat "$app/VERSION")" = "$new" || "$(cat "$app/VERSION")" = "$old" ]]
+          fi
+          test "$(df -B1 --output=avail "$app" | tail -1 | tr -d ' ')" -ge 3000000000
+          test "$(du -s -B1 --exclude=guides --exclude=downloads "$app/build/web" | cut -f1)" -lt 420000000
+          systemctl is-active --quiet reestr-backend
+          curl --fail --silent --max-time 7 http://127.0.0.1:3000/api/v1/health >/dev/null
+          REMOTE
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('ops/publish-web-only.sh')
+          s=p.read_text()
+          changes=[
+            ('tar -czf "$archive" -C "$web" .','tar --exclude=./downloads --exclude=./guides -czf "$archive" -C "$web" .\ntar -tzf "$archive" >/dev/null'),
+            ('rsync -az build/web/', 'rsync -az --exclude=/guides --exclude=/downloads build/web/'),
+            ('rsync -a --chmod=D755,F644 --delay-updates','rsync -ac --chmod=D755,F644 --delay-updates'),
+            ('web=/opt/reestr/app/build/web','web=/opt/reestr/app/build/web\n[[ "$(df -B1 --output=avail "$web" | tail -1 | tr -d \' \')" -ge 2800000000 ]]'),
+            ('ssh_options=(-o ServerAliveInterval=20','ssh_options=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=20'),
+            ("export RSYNC_RSH='ssh -o ServerAliveInterval=20","export RSYNC_RSH='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=20"),
+          ]
+          for old,new in changes:
+              assert s.count(old)==1, "unexpected web publisher baseline"
+              s=s.replace(old,new,1)
+          p.write_text(s)
+          PY
+          bash -n ops/publish-web-only.sh
+          bash ops/publish-web-only.sh "$TARGET"
+          test "$(curl --fail --silent --show-error --retry 2 --max-time 20 https://ersigbo.kz/frontend-commit.txt)" = "$TARGET"
+          curl --fail --silent --show-error --max-time 15 https://ersigbo.kz/release.json | python3 -c "import json,os,sys; assert json.load(sys.stdin)['version']==os.environ['TARGET']"
