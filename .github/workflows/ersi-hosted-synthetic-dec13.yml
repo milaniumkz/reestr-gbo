@@ -256,6 +256,15 @@ jobs:
             "  controlledLocalAt=Date.now();",
             "  assert.equal(oldReleaseReplyAt,0,'the new local snapshot appeared only after the old release response');",
             "  assert.equal(submissions,0);",
+            "  if(process.env.ERSI_QA_RELOAD_UNSYNCED==='1') {",
+            "   assert.equal(rows.has(controlledNewDraft),false,'new draft synchronized before restart could be tested');",
+            "   const restartAt=Date.now();",
+            "   await p.reload({waitUntil:'domcontentloaded',timeout:45000});await ready(p);",
+            "   const field=p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true});",
+            "   await field.waitFor({timeout:45000});await field.click();",
+            "   await until(async()=>p.evaluate(async id=>{const a=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')||'null');const row=await window.ersiInspectionRecovery.read('inspector-a',id);const f=row?JSON.parse(row.fields):{};return a?.draftId===id&&f.screen===15&&f.ownerName==='SECOND DRAFT'&&document.activeElement?.value==='SECOND DRAFT';},controlledNewDraft));",
+            "   console.log('QA_UNSYNCED_RELOAD '+JSON.stringify({savedBeforeServer:true,reopenedSameStep:true,restartMs:Date.now()-restartAt}));",
+            "  }",
             " }"
           ].join('\n'));
           const waitForSecond=" await until(()=>[...rows.values()].some(x=>x.fields.ownerName==='SECOND DRAFT'));";
@@ -279,12 +288,12 @@ jobs:
           node --check scripts/browser/qa-observe-new-draft.test.cjs
           control_status=0
           if [ $((hard - $(date -u +%s))) -ge 275 ]; then
-            echo "Controlled new draft: real 18s hold of the prior release on loopback only"
-            if GBO_QA_PROFILE=normal ERSI_QA_OLD_RELEASE_HOLD=1 timeout 270 node scripts/browser/qa-observe-new-draft.test.cjs; then
-              echo "QA_DELAYED_RELEASE_RESULT=passed"
+            echo "Controlled new draft: reload before the first server save on loopback only"
+            if GBO_QA_PROFILE=normal ERSI_QA_OLD_RELEASE_HOLD=1 ERSI_QA_RELOAD_UNSYNCED=1 timeout 270 node scripts/browser/qa-observe-new-draft.test.cjs; then
+              echo "QA_UNSYNCED_RELOAD_RESULT=passed"
             else
               control_status=$?
-              echo "QA_DELAYED_RELEASE_RESULT=failed rc=$control_status"
+              echo "QA_UNSYNCED_RELOAD_RESULT=failed rc=$control_status"
             fi
           else
             echo "Cutoff guard: no time for controlled old lease delay"
