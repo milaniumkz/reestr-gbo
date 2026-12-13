@@ -1,4 +1,4 @@
-name: Resumable ERSI backup read lease
+name: Close verified ERSI backup transfer
 on:
   push:
     branches: [ops/ersi-backup-443032689722811e3cc9]
@@ -9,13 +9,13 @@ concurrency:
   group: production-deploy
   cancel-in-progress: false
 jobs:
-  transfer-access:
+  close-access:
     if: github.repository == 'milaniumkz/reestr-gbo' && github.actor == 'milaniumkz'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - name: Set up expiring access to backup files only
+      - name: Remove only verified database-only copies and revoke this read lease
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -29,240 +29,190 @@ jobs:
           user="${DEPLOY_USER:-root}"
           test "$user" = root
           getent ahostsv4 "$host" | awk '{print $1}' | sort -u | grep -Fxq '89.207.255.42'
-          test "$(date +%s)" -lt '1797152108'
           tmp="$(mktemp -d)"
           eval "$(ssh-agent -s)" >/dev/null
           trap 'ssh-agent -k >/dev/null; rm -f "$tmp/known_hosts"; rmdir "$tmp"' EXIT
           printf '%s\n' "${KNOWN_HOSTS:?}" > "$tmp/known_hosts"
           printf '%s\n' "${DEPLOY_KEY:?}" | ssh-add - >/dev/null 2>&1
           unset DEPLOY_KEY KNOWN_HOSTS
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=15 "$user@$host" '/bin/bash -s' <<'ERSI_REMOTE'
-          #!/usr/bin/env bash
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=15 "$user@$host" '/bin/bash -s' <<'ERSI_CLOSE_REMOTE'
+          #!/bin/bash
           set -euo pipefail
           umask 077
-          lease='/run/ersi-backup-443032689722811e3cc9'
-          auth='/root/.ssh/authorized_keys'
-          expires='1797152108'
-          if [[ "$(id -u)" != '0' || "$(date +%s)" -ge "$expires" ]]; then exit 17; fi
-          test -d /opt/reestr/backups
-          test ! -L /opt/reestr/backups
-          test -f /run/lock/reestr-backup.lock
-          test ! -L /root/.ssh
-          test -f "$auth"
-          test ! -L "$auth"
-          case "$(stat -c '%u:%h' "$auth")" in 0:1) ;; *) exit 18 ;; esac
-          mkdir -m 0700 "$lease"
-          printf '%s\n' "$expires" > "$lease/expires"
-          cat > "$lease/reader.py" <<'ERSI_READER'
+          lease=/run/ersi-backup-443032689722811e3cc9
+          if [[ "$(id -u)" != 0 || ! -d "$lease" || -L "$lease" || -e "$lease/revoked" ]]; then exit 18; fi
+          trap '/usr/bin/python3 -I "$lease/revoke.py" || true' EXIT
+          if [[ -e "$lease/verify-and-remove.py" ]]; then exit 19; fi
+          cat > "$lease/verify-and-remove.py" <<'ERSI_VERIFIED_HELPER'
           #!/usr/bin/python3
-          """Time-bound, noninteractive, read-only export of completed backup sets."""
-          import datetime, fcntl, hashlib, json, os, re, stat, sys, time
+          """Recheck a verified offline receipt and remove only two DB-only snapshots."""
+          import base64, datetime, fcntl, hashlib, hmac, json, os, pathlib, re, stat, subprocess, sys, time
           
+          LEASE=pathlib.Path('/run/ersi-backup-443032689722811e3cc9')
+          KEY=LEASE/'receipt-private.pem'
           ROOT='/opt/reestr/backups'
-          LEASE='/run/ersi-backup-443032689722811e3cc9'
           LOCK='/run/lock/reestr-backup.lock'
-          STAMP=re.compile(r'[0-9]{8}T[0-9]{6}Z')
-          NAMES={'manifest.json','postgres.dump','storage.tar.gz'}
+          NAME='ersi-backup-443032689722811e3cc9'
+          NAMESPACE='ersi-gbo-offline-receipt-443032689722811e3cc9'
+          PUB="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMRnheJrDqPrb64Ge6afkN+aln7joEqF4u4REMjzCf8+ ersi-backup-443032689722811e3cc9"
+          'scope-tag placeholder'
+          FULL_TAG='0535295c66232179d95797b2982ca0375757ad21833198cc43428f5bcd9aeef7'
+          DB_TAG='d5cd3a6ef36513af2e50b936bfcf21bb96abd816075eb08ce9c151592c69b2e8'
+          FILES={'manifest.json','postgres.dump','storage.tar.gz'}
+          FIELDS={'dev','ino','size','mtime_ns','sha256'}
           D=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
           R=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
           
-          def meta(st):
-              return {'dev':st.st_dev,'ino':st.st_ino,'size':st.st_size,'mtime_ns':st.st_mtime_ns}
+          def meta(v):
+              return {k:getattr(v,'st_'+k) for k in ('dev','ino','size','mtime_ns')}
           
-          def file(dirfd,name):
-              fd=os.open(name,R,dir_fd=dirfd)
+          def parse_receipt(ciphertexts, signature):
+              if not LEASE.is_dir() or LEASE.is_symlink() or not KEY.is_file() or KEY.is_symlink() or (LEASE/'revoked').exists():
+                  raise RuntimeError('The scoped backup-transfer lease is no longer active')
+              if time.time()>=int((LEASE/'expires').read_text()):
+                  raise RuntimeError('The scoped backup-transfer lease expired')
+              if not isinstance(ciphertexts,list) or not (1<=len(ciphertexts)<=28):
+                  raise RuntimeError('Invalid encrypted receipt')
+              buf=[]
+              for x in ciphertexts:
+                  b=base64.b64decode(x,validate=True)
+                  if len(b)!=384:raise RuntimeError('Invalid RSA ciphertext length')
+                  d=subprocess.run(['/usr/bin/openssl','pkeyutl','-decrypt','-inkey',str(KEY),
+                                    '-pkeyopt','rsa_padding_mode:oaep','-pkeyopt','rsa_oaep_md:sha256'],
+                                   input=b,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=10)
+                  if not 0<len(d.stdout)<=260:raise RuntimeError('Invalid receipt chunk')
+                  buf.append(d.stdout)
+              plain=b''.join(buf)
+              signed=base64.b64decode(signature,validate=True)
+              if not (0<len(signed)<=1500):raise RuntimeError('Invalid receipt signature')
+              with (LEASE/'receipt.verify.sig').open('xb') as f:f.write(signed)
+              with (LEASE/'receipt.signers').open('x') as f:f.write(NAME+' '+PUB.split()[0]+' '+PUB.split()[1]+'\n')
+              try:
+                  v=subprocess.run(['/usr/bin/ssh-keygen','-Y','verify','-f',str(LEASE/'receipt.signers'),
+                      '-I',NAME,'-n',NAMESPACE,'-s',str(LEASE/'receipt.verify.sig')],
+                      input=plain,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+                  if v.returncode:raise RuntimeError('Offline copy-receipt signature not verified')
+              finally:
+                  (LEASE/'receipt.verify.sig').unlink()
+                  (LEASE/'receipt.signers').unlink()
+              return json.loads(plain)
+          
+          def validate_receipt(receipt):
+              if receipt.get('vault_reopened_and_verified') is not True:
+                  raise RuntimeError('Expected encrypted archive reopen verification')
+              nonce=receipt.get('close_scope_nonce','')
+              if not re.fullmatch(r'[a-f0-9]{64}',nonce) or not re.fullmatch(r'[a-f0-9]{64}',receipt.get('isolated_restore_receipt_sha256','')):
+                  raise RuntimeError('Invalid private restore scope')
+              sets=receipt.get('sets',[])
+              full={s['id'] for s in sets if s['scope']=='full'}
+              db={s['id'] for s in sets if s['scope']=='database'}
+              if len(sets)!=4 or len(full)!=2 or len(db)!=2 or full & db or not all(re.fullmatch(r'[0-9]{8}T[0-9]{6}Z',x) for x in full|db):
+                  raise RuntimeError('Receipt does not cover the four inventoried sets')
+              if set(receipt.get('retained_server_full',[]))!=full:
+                  raise RuntimeError('Retention scope does not match both full backups')
+              def scope_tag(name,ids):
+                  return hmac.new(bytes.fromhex(nonce),(name+':'+','.join(sorted(ids))).encode(),hashlib.sha256).hexdigest()
+              if not hmac.compare_digest(scope_tag('full',full),FULL_TAG) or not hmac.compare_digest(scope_tag('database',db),DB_TAG):
+                  raise RuntimeError('Signed backup identifiers do not match approved private scope')
+              result={}
+              for item in sets:
+                  name=item['id']
+                  scope='full' if name in full else 'database'
+                  if item['scope']!=scope:raise RuntimeError('Scope mismatch in receipt')
+                  expected=FILES if scope=='full' else (FILES-{'storage.tar.gz'})
+                  if set(item['files'])!=expected:raise RuntimeError('Member count mismatch')
+                  for v in item['files'].values():
+                      if set(v)!=FIELDS or any(type(v[k])!=int or v[k]<=0 for k in FIELDS-{'sha256'}) or not re.fullmatch(r'[a-f0-9]{64}',v['sha256']):
+                          raise RuntimeError('Invalid receipt fingerprint')
+                  result[name]=item
+              db_total=sum(v['size'] for s in db for v in result[s]['files'].values())
+              if not (70*10**6<=db_total<=110*10**6):
+                  raise RuntimeError('Unexpected database-only cleanup size')
+              return result,db
+          
+          def member(f,name,proof):
+              fd=os.open(name,R,dir_fd=f)
               st=os.fstat(fd)
-              if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size<=0:
-                  os.close(fd)
-                  raise ValueError()
+              if (not stat.S_ISREG(st.st_mode) or st.st_nlink!=1
+                  or meta(st)!={k:proof[k] for k in ('dev','ino','size','mtime_ns')}):
+                  os.close(fd);raise RuntimeError('Backup member changed after verified copy')
               return os.fdopen(fd,'rb')
           
-          def entries(rootfd,stamp):
-              if not STAMP.fullmatch(stamp):
-                  raise ValueError()
-              datetime.datetime.strptime(stamp,'%Y%m%dT%H%M%SZ')
-              df=os.open(stamp,D,dir_fd=rootfd)
+          def execute(receipt,root_path=ROOT,lock_path=LOCK):
+              expected,db=validate_receipt(receipt)
+              lock=os.open(lock_path,R)
+              verify_folders={}
               try:
-                  if os.fstat(df).st_dev!=os.fstat(rootfd).st_dev:
-                      raise ValueError()
-                  with file(df,'manifest.json') as src:
-                      mark=src.read(16385)
-                      if len(mark)>16384:raise ValueError()
-                      manifest=json.loads(mark)
-                  if manifest.get('createdAt')!=stamp or manifest.get('appDir')!='/opt/reestr/app' or manifest.get('database')!='postgres':
-                      raise ValueError()
-                  scope=manifest.get('scope','full')
-                  if scope not in ('full','database'):
-                      raise ValueError()
-                  names=('manifest.json','postgres.dump','storage.tar.gz') if scope=='full' else ('manifest.json','postgres.dump')
-                  files={}
-                  for name in names:
-                      with file(df,name) as fd:
-                          st=os.fstat(fd.fileno())
-                          if st.st_dev!=os.fstat(df).st_dev:raise ValueError()
-                          files[name]=meta(st)
-                  return df,{'id':stamp,'scope':scope,'files':files}
-              except Exception:
-                  os.close(df)
-                  raise
-          
-          def main():
-              with open(LEASE+'/expires','r',encoding='ascii') as data:
-                  deadline=int(data.read())
-              if time.time()>=deadline or os.path.exists(LEASE+'/revoked'):
-                  raise PermissionError()
-              parts=os.getenv('SSH_ORIGINAL_COMMAND','').split()
-              if parts==['receipt-public-key']:
-                  with open(LEASE+'/receipt-public.pem','rb') as k:
-                      sys.stdout.buffer.write(k.read())
-                  return
-              inventory=parts==['inventory']
-              kind=parts[0] if parts else ''
-              normal=(kind in ('read','digest') and len(parts)==7) or (kind=='range' and len(parts)==9)
-              if not inventory and not (normal and parts[2] in NAMES and all(re.fullmatch(r'[0-9]{1,22}',p) for p in parts[3:])):
-                  raise PermissionError()
-              lock=os.open(LOCK,R)
-              try:
-                  if not stat.S_ISREG(os.fstat(lock).st_mode):
-                      raise ValueError()
-                  fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
-                  root=os.open(ROOT,D)
+                  if not stat.S_ISREG(os.fstat(lock).st_mode):raise RuntimeError('Invalid backup lock')
+                  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                  root=os.open(root_path,D)
                   try:
-                      if parts==['inventory']:
-                          found=[]
-                          unfinished=0
-                          for item in sorted(os.listdir(root),reverse=True):
-                              if not STAMP.fullmatch(item):continue
-                              try:
-                                  df,obj=entries(root,item)
-                              except (OSError,ValueError,AttributeError):
-                                  unfinished+=1
-                                  continue
-                              os.close(df)
-                              found.append(obj)
-                          usage=os.fstatvfs(root)
-                          print(json.dumps({'sets':found,'unfinished':unfinished,'server_free':usage.f_bavail*usage.f_frsize,'expires':deadline}))
-                          return
-                      stamp,name=parts[1:3]
-                      expected=dict(zip(('dev','ino','size','mtime_ns'),map(int,parts[3:7])))
-                      start,extent=map(int,parts[7:9]) if kind=='range' else (0,expected['size'])
-                      if start<0 or not (0<extent<=expected['size']-start) or (kind=='range' and extent>256*2**20):
-                          raise PermissionError()
-                      df,obj=entries(root,stamp)
-                      try:
-                          if obj['files'].get(name)!=expected:raise ValueError()
-                          src=file(df,name)
-                          if meta(os.fstat(src.fileno()))!=expected:
-                              src.close();raise ValueError()
-                      finally:os.close(df)
-                  finally:os.close(root)
-              finally:os.close(lock)
-              # Completed objects are immutable. Hold the opened inode but not the
-              # scheduler's lock during the download. Reject a changed object.
-              h=hashlib.sha256()
-              n=0
-              with src:
-                  src.seek(start)
-                  while n<extent:
-                      if time.time()>=deadline or os.path.exists(LEASE+'/revoked'):
-                          raise PermissionError()
-                      block=src.read(min(2**20,extent-n))
-                      if not block:raise ValueError()
-                      h.update(block)
-                      n+=len(block)
-                      if kind!='digest':sys.stdout.buffer.write(block)
-                  if n!=extent or meta(os.fstat(src.fileno()))!=expected:
-                      raise ValueError()
-              sys.stdout.buffer.flush()
-              if kind=='range':
-                  print('ERSI_BACKUP_RANGE_SHA256 '+h.hexdigest()+' '+str(start)+' '+str(n),file=sys.stderr)
-              else:
-                  print('ERSI_BACKUP_SHA256 '+h.hexdigest()+' '+str(n),file=sys.stderr)
+                      before=os.fstatvfs(root)
+                      root_dev=os.fstat(root).st_dev
+                      for s in sorted(expected):
+                          item=expected[s]
+                          f=os.open(s,D,dir_fd=root)
+                          verify_folders[s]=f
+                          if os.fstat(f).st_dev!=root_dev:raise RuntimeError('Unexpected backup volume')
+                          if s in db and set(os.listdir(f))!=set(item['files']):
+                              raise RuntimeError('The DB snapshot contains unexpected items')
+                          for fname,proof in item['files'].items():
+                              with member(f,fname,proof) as b:
+                                  if fname=='manifest.json':
+                                      buf=b.read(16385)
+                                      if len(buf)>16384:raise RuntimeError('Unexpected manifest length')
+                                      m=json.loads(buf)
+                                      if m.get('createdAt')!=s or m.get('appDir')!='/opt/reestr/app' or m.get('database')!='postgres' or m.get('scope','full')!=item['scope']:
+                                          raise RuntimeError('Source snapshot manifest changed')
+                                      if hashlib.sha256(buf).hexdigest()!=proof['sha256']:
+                                          raise RuntimeError('Source manifest checksum changed')
+                                  elif s in db:
+                                      h=hashlib.sha256()
+                                      for batch in iter(lambda:b.read(2**20),b''):h.update(batch)
+                                      if h.hexdigest()!=proof['sha256']:
+                                          raise RuntimeError('Server database dump checksum changed')
+                          if os.stat(s,dir_fd=root,follow_symlinks=False).st_ino!=os.fstat(f).st_ino:
+                              raise RuntimeError('Source directory changed')
+                      # Both full backups match the previously archived/restored fingerprints
+                      # and are not targets. Recheck every DB member before *any* unlink.
+                      for s in sorted(db):
+                          f=verify_folders[s]
+                          if set(os.listdir(f))!=set(expected[s]['files']):raise RuntimeError('Approved directory changed')
+                          for n,p in expected[s]['files'].items():
+                              with member(f,n,p):pass
+                      removed=0
+                      for s in sorted(db):
+                          f=verify_folders[s]
+                          if os.stat(s,dir_fd=root,follow_symlinks=False).st_ino!=os.fstat(f).st_ino:
+                              raise RuntimeError('Source directory changed before authorized removal')
+                          for n in ('manifest.json','postgres.dump'):
+                              with member(f,n,expected[s]['files'][n]):pass
+                              os.unlink(n,dir_fd=f)
+                          os.fsync(f)
+                          os.rmdir(s,dir_fd=root)
+                          removed+=1
+                      os.fsync(root)
+                      after=os.fstatvfs(root)
+                      print(json.dumps({'offline_sets_validated':4,'removed_database_only_sets':removed,'retained_full_sets':2,
+                          'server_free_before':before.f_bavail*before.f_frsize,'server_free_after':after.f_bavail*after.f_frsize}))
+                  finally:
+                      os.close(root)
+              finally:
+                  for f in verify_folders.values():os.close(f)
+                  os.close(lock)
           
           if __name__=='__main__':
-              try: main()
-              except BlockingIOError:
-                  print('ERSI_BACKUP_BUSY',file=sys.stderr)
-                  sys.exit(75)
-              except (OSError,ValueError,TypeError,AttributeError):
-                  print('ERSI_BACKUP_REJECTED',file=sys.stderr)
-                  sys.exit(64)
-          ERSI_READER
-          cat > "$lease/revoke.py" <<'ERSI_REVOKE'
-          #!/usr/bin/python3
-          import fcntl,os,pathlib,stat,tempfile
-          LEASE=pathlib.Path('/run/ersi-backup-443032689722811e3cc9')
-          MARKER=b' ersi-backup-443032689722811e3cc9'
-          AUTH=pathlib.Path('/root/.ssh/authorized_keys')
-          if not LEASE.is_dir() or LEASE.is_symlink():raise SystemExit('Lease path not present')
-          rev=os.open(LEASE/'revoked',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600);os.close(rev)
-          lf=os.open('/run/lock/ersi-backup-auth.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-          try:
-           fcntl.flock(lf,fcntl.LOCK_EX)
-           old=os.open(AUTH,os.O_RDONLY|os.O_NOFOLLOW)
-           with os.fdopen(old,'rb') as inp:
-            initial=os.fstat(inp.fileno())
-            if not stat.S_ISREG(initial.st_mode) or initial.st_uid!=0:raise SystemExit('Unexpected key file')
-            data=inp.read(1048577)
-           if len(data)>1048576:raise SystemExit('Key file exceeds limit')
-           lines=data.splitlines(keepends=True)
-           select=[line for line in lines if line.rstrip(b'\r\n').endswith(MARKER) and line.startswith(b'restrict,expiry-time="')]
-           if len(select)>1:raise SystemExit('Ambiguous key marker; SSH expiry still applies')
-           if select:
-            fd,name=tempfile.mkstemp(prefix='.ersi-authorized-',dir=str(AUTH.parent))
-            try:
-             st=AUTH.lstat()
-             if (st.st_dev,st.st_ino,st.st_mtime_ns)!=(initial.st_dev,initial.st_ino,initial.st_mtime_ns):
-              raise SystemExit('Key file changed; SSH expiry still applies')
-             os.fchmod(fd,stat.S_IMODE(initial.st_mode))
-             os.fchown(fd,initial.st_uid,initial.st_gid)
-             with os.fdopen(fd,'wb') as out:
-              out.writelines(line for line in lines if line!=select[0]);out.flush();os.fsync(out.fileno())
-             os.replace(name,AUTH)
-            finally:
-             if os.path.exists(name):os.unlink(name)
-          finally:os.close(lf)
-          p=LEASE/'receipt-private.pem'
-          if p.is_file() and not p.is_symlink():p.unlink()
-          print('ERSI_BACKUP_ACCESS_REVOKED')
-          ERSI_REVOKE
-          chmod 0700 "$lease/reader.py" "$lease/revoke.py"
-          /usr/bin/python3 -I -m py_compile "$lease/reader.py" "$lease/revoke.py"
-          /usr/bin/openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$lease/receipt-private.pem" 2>/dev/null
-          /usr/bin/openssl pkey -in "$lease/receipt-private.pem" -pubout -out "$lease/receipt-public.pem" 2>/dev/null
-          export AUTH_PATH="$auth"
-          export ERSI_PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMRnheJrDqPrb64Ge6afkN+aln7joEqF4u4REMjzCf8+ ersi-backup-443032689722811e3cc9'
-          export LEASE_DIR="$lease"
-          export SSH_UNTIL="$(date -u -d "@$expires" +%Y%m%d%H%M%SZ)"
-          export ERSI_CONTROL_TAG='ersi-backup-443032689722811e3cc9'
-          # Fail closed if automatic revocation cannot be scheduled. Never modify sshd.
-          remaining=$(( expires - $(date +%s) ))
-          test "$remaining" -gt 0
-          /usr/bin/systemd-run --quiet --collect --on-active="${remaining}s" --unit='ersi-backup-443032689722811e3cc9-expiry' /usr/bin/python3 -I "$lease/revoke.py"
-          systemctl is-active --quiet 'ersi-backup-443032689722811e3cc9-expiry.timer'
-          /usr/bin/python3 -I - <<'ERSI_AUTH'
-          import fcntl,os,pathlib,re,stat
-          path=pathlib.Path(os.environ['AUTH_PATH'])
-          pub=os.environ['ERSI_PUB']
-          expiry=os.environ['SSH_UNTIL']
-          lease=os.environ['LEASE_DIR']
-          marker=' '+os.environ['ERSI_CONTROL_TAG']
-          if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/=]+ ersi-backup-[a-f0-9]{20}',pub):raise SystemExit(19)
-          line=(f'restrict,expiry-time="{expiry}",command="/usr/bin/python3 -I {lease}/reader.py" '+pub+'\n').encode()
-          lock=os.open('/run/lock/ersi-backup-auth.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-          try:
-           fcntl.flock(lock,fcntl.LOCK_EX)
-           fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_NOFOLLOW)
-           with os.fdopen(fd,'r+b') as f:
-            v=os.fstat(f.fileno())
-            if not stat.S_ISREG(v.st_mode) or v.st_uid!=0 or v.st_nlink!=1 or v.st_mode&0o022:raise SystemExit(20)
-            f.seek(0);old=f.read(1048577)
-            if len(old)>1048576 or marker.encode() in old:raise SystemExit(21)
-            if old and not old.endswith(b'\n'):raise SystemExit(23)
-            f.write(line);f.flush();os.fsync(f.fileno())
-            f.seek(0)
-            if not f.read().endswith(line):raise SystemExit(22)
-          finally:os.close(lock)
-          ERSI_AUTH
-          printf '%s\n' 'ERSI_BACKUP_READ_LEASE_READY'
-          ERSI_REMOTE
+              try:
+                  envelope=json.loads(sys.stdin.read(24001))
+                  receipt=parse_receipt(envelope['parts'],envelope['signature'])
+                  execute(receipt)
+              except (OSError,RuntimeError,ValueError,TypeError,KeyError,subprocess.SubprocessError) as e:
+                  # No account/customer data, packet content, digests or file paths in CI output.
+                  print('ERSI_SAFE_CLOSE_BLOCK: '+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr)
+                  sys.exit(1)
+          ERSI_VERIFIED_HELPER
+          chmod 0700 "$lease/verify-and-remove.py"
+          /usr/bin/python3 -I "$lease/verify-and-remove.py" <<'ERSI_ENCRYPTED_RECEIPT'
+          {"parts":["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"],"signature":"LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0KVTFOSVUwbEhBQUFBQVFBQUFETUFBQUFMYzNOb0xXVmtNalUxTVRrQUFBQWd4R2VGNG1zT28rdHZyZ1o3cHArUTM1cVdmdQpPZ1NvWGk3aEVReVBNSi96NEFBQUF0WlhKemFTMW5ZbTh0YjJabWJHbHVaUzF5WldObGFYQjBMVFEwTXpBek1qWTRPVGN5Ck1qZ3hNV1V6WTJNNUFBQUFBQUFBQUFaemFHRTFNVElBQUFCVEFBQUFDM056YUMxbFpESTFOVEU1QUFBQVFHczFsMEp1eG4KRlcvWERFOTZ6QTYxNm9HVWNkUXliemUwMEhLZTlNWTFwMTJFdGpJY0IweTBKZ3J5KzhOV2ROU1pIZ2R1SHBmUDlWR3ZYdAo1N21NWGdFPQotLS0tLUVORCBTU0ggU0lHTkFUVVJFLS0tLS0K"}
+          ERSI_ENCRYPTED_RECEIPT
+          ERSI_CLOSE_REMOTE
