@@ -1,0 +1,76 @@
+name: Read-only ERSI release readiness
+on:
+  push:
+    branches:
+      - ops/ersi-release-preflight-20261213
+    paths:
+      - .github/workflows/ersi-release-preflight-20261213.yml
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'milaniumkz/reestr-gbo' && github.ref == 'refs/heads/ops/ersi-release-preflight-20261213'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read exact candidate source metadata
+        uses: actions/checkout@v4
+        with:
+          ref: dd620adff27a185486d0554363647cf6dc28ab1f
+          persist-credentials: false
+      - name: Start existing production SSH identity
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Read server health and disk capacity only
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          SERVER_HOST_KEY: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = dd620adff27a185486d0554363647cf6dc28ab1f
+          test "$DEPLOY_HOST" = 89.207.255.42
+          [[ "${DEPLOY_USER:-root}" =~ ^[a-z_][a-z0-9_]*$ ]]
+          keyfile="$(mktemp "$RUNNER_TEMP/ersi-host.XXXXXXXX")"
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 0600 "$keyfile"
+          printf '%s\n' "$SERVER_HOST_KEY" > "$keyfile"
+          expected_package="$(sha256sum backend/package.json | cut -d' ' -f1)"
+          expected_lock="$(sha256sum backend/package-lock.json | cut -d' ' -f1)"
+          expected_schema="$(sha256sum backend/prisma/schema.prisma | cut -d' ' -f1)"
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$keyfile" -o ConnectTimeout=12 "${DEPLOY_USER:-root}@$DEPLOY_HOST" "bash -s -- '$expected_package' '$expected_lock' '$expected_schema'" <<'REMOTE'
+          set -eu
+          root=/opt/reestr/app
+          for d in "$@"; do [[ "$d" =~ ^[0-9a-f]{64}$ ]]; done
+          actual="$(tr -d '\r\n' < "$root/VERSION")"
+          if [[ "$actual" =~ ^[0-9a-f]{40}$ ]]; then printf 'backend_version=%s\n' "$actual"; else echo 'backend_version=unknown'; fi
+          v="$(cat "$root/build/web/frontend-commit.txt")"
+          if [[ "$v" =~ ^[0-9a-f]{40}$ ]]; then printf 'web_version=%s\n' "$v"; else echo 'web_version=unknown'; fi
+          for path in "$root" /opt/reestr/backups; do
+            b="$(df -B1 --output=avail "$path" | tail -1 | tr -d ' ')"
+            [[ "$b" =~ ^[0-9]+$ ]]
+            if [ "$path" = "$root" ]; then k=app_free_bytes; else k=backup_free_bytes; fi
+            printf '%s=%s\n' "$k" "$b"
+          done
+          deps=matched
+          test "$(sha256sum "$root/backend/package.json" | cut -d' ' -f1)" = "$1" || deps=differs
+          test "$(sha256sum "$root/backend/package-lock.json" | cut -d' ' -f1)" = "$2" || deps=differs
+          test "$(sha256sum "$root/backend/prisma/schema.prisma" | cut -d' ' -f1)" = "$3" || deps=differs
+          printf 'runtime_dependencies_and_schema=%s\n' "$deps"
+          web="$(du -s -B1 --exclude=guides --exclude=downloads "$root/build/web" | cut -f1)"
+          api="$(du -s -B1 -c "$root/backend/src" "$root/backend/dist" | tail -1 | cut -f1)"
+          [[ "$web" =~ ^[0-9]+$ && "$api" =~ ^[0-9]+$ ]]
+          printf 'active_web_mutable_bytes=%s\nbackend_source_and_dist_bytes=%s\n' "$web" "$api"
+          if systemctl is-active --quiet reestr-backend && curl --silent --fail --max-time 6 http://127.0.0.1:3000/api/v1/health >/dev/null; then echo 'backend_health=ok'; else echo 'backend_health=not-ok'; fi
+          pid="$(systemctl show --property=MainPID --value reestr-backend)"
+          if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$(ps -p "$pid" -o comm= | xargs)" = node ]; then echo 'backend_systemd_main=node'; else echo 'backend_systemd_main=other'; fi
+          pids="$(ss -ltnp 'sport = :3000' | grep -Eo 'pid=[0-9]+' | sort -u | wc -l | tr -d ' ')"
+          [[ "$pids" =~ ^[0-9]+$ ]]
+          printf 'backend_listener_processes=%s\n' "$pids"
+          REMOTE
