@@ -17,6 +17,11 @@ class PasswordLoginResult {
   final String? passwordChangeToken;
 }
 
+/// A saved credential exists, but the server has not verified it yet.
+class SessionRestoreUnavailable implements Exception {
+  const SessionRestoreUnavailable();
+}
+
 class AuthRepository {
   AuthRepository(this._api);
 
@@ -172,9 +177,7 @@ class AuthRepository {
         return null;
       }
     }
-    final accessToken = prefs.getString('accessToken');
     final refreshToken = prefs.getString('refreshToken');
-    if (accessToken != null) _api.setAccessToken(accessToken);
     if (refreshToken == null) return null;
     try {
       final response = await _api.postJson('/auth/refresh', {
@@ -189,6 +192,13 @@ class AuthRepository {
       if (error.statusCode == 401 || error.statusCode == 403) {
         await _api.invalidateSession();
         await clearLocalSession();
+        return null;
+      }
+      if (error.statusCode == 0 ||
+          error.statusCode == 408 ||
+          error.statusCode == 429 ||
+          error.statusCode >= 500) {
+        throw const SessionRestoreUnavailable();
       }
       return null;
     } catch (_) {

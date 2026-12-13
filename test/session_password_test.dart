@@ -175,6 +175,46 @@ void main() {
       expect(prefs.getString('accessToken'), isNull);
     },
   );
+  for (final failure in [0, 408, 429, 503]) {
+    test(
+      'cold restore waits after transient $failure without clearing the session',
+      () async {
+        var attempt = 0, invalidations = 0;
+        final api = ApiClient(
+          baseUrl: 'https://example.test',
+          httpClient: MockClient((req) async {
+            expect(req.url.path, '/auth/refresh');
+            expect(req.headers['authorization'], isNull);
+            if (attempt++ == 0) {
+              if (failure == 0) throw http.ClientException('offline');
+              return http.Response('{}', failure);
+            }
+            return http.Response(
+              jsonEncode({
+                'accessToken': 'verified-access',
+                'refreshToken': 'verified-refresh',
+                'user': {'id': 'verified-user', 'roles': []},
+              }),
+              200,
+            );
+          }),
+        )..onSessionInvalidated = () => invalidations++;
+        final auth = AuthRepository(api);
+        await expectLater(
+          auth.restoreSession(),
+          throwsA(isA<SessionRestoreUnavailable>()),
+        );
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('refreshToken'), 'refresh');
+        expect(prefs.getString('accessToken'), 'old');
+        expect(invalidations, 0);
+        await auth.restoreSession();
+        expect(prefs.getString('refreshToken'), 'verified-refresh');
+        expect(prefs.getString('accessToken'), 'verified-access');
+        expect(attempt, 2);
+      },
+    );
+  }
   for (final status in [200, 401]) {
     test(
       'late restore response $status does not replace or clear a newer login',

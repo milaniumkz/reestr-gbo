@@ -892,6 +892,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   bool bootstrapping = true;
 
   Timer? _qualityQueueTimer;
+  Timer? _sessionRestoreRetry;
+  bool _sessionRestorePending = false;
+  bool _initialDataLoading = false;
+
+  void _retrySessionRestore() {
+    if (!mounted || !_sessionRestorePending || _initialDataLoading) return;
+    _sessionRestoreRetry?.cancel();
+    unawaited(_loadInitialData());
+  }
 
   @override
   void initState() {
@@ -909,6 +918,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _recoveryTimer?.cancel();
     _remoteDraftTimer?.cancel();
     _qualityQueueTimer?.cancel();
+    _sessionRestoreRetry?.cancel();
     _draftLeaseTimer?.cancel();
     _draftRetryTimer?.cancel();
     repositories.onSessionInvalidated = null;
@@ -2008,8 +2018,19 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Future<void> _loadInitialData() async {
+    if (_initialDataLoading) return;
+    _initialDataLoading = true;
     final intent = _inspectionIntent;
     try {
+      // Verify the saved session first, without rendering private drafts or
+      // letting slow public data obscure the reconnect state.
+      final restoredRoleCode =
+          await repositories.auth.restoreLastRoleCode() ?? 'public_check';
+      final restoredBin =
+          await repositories.auth.restoreLastOrganizationBin() ?? '';
+      final restoredUser = await repositories.auth.restoreSession();
+      if (!mounted) return;
+      _sessionRestorePending = false;
       try {
         banners = await repositories.banners.listPublic();
       } catch (_) {
@@ -2033,11 +2054,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           legalBody = legal.body;
         }
       } catch (_) {}
-      final restoredRoleCode =
-          await repositories.auth.restoreLastRoleCode() ?? 'public_check';
-      final restoredBin =
-          await repositories.auth.restoreLastOrganizationBin() ?? '';
-      final restoredUser = await repositories.auth.restoreSession();
       if (currentUser == null && passwordChangeToken == null) {
         currentUser = restoredUser;
       }
@@ -2107,6 +2123,17 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           _rememberInspectionNavigation();
         });
       }
+    } on SessionRestoreUnavailable {
+      if (!mounted) return;
+      setState(() {
+        _sessionRestorePending = true;
+        bootstrapping = false;
+      });
+      _sessionRestoreRetry?.cancel();
+      _sessionRestoreRetry = Timer(
+        const Duration(seconds: 8),
+        _retrySessionRestore,
+      );
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -2114,6 +2141,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           apiState = 'API offline';
         });
       }
+    } finally {
+      _initialDataLoading = false;
     }
   }
 
@@ -5212,6 +5241,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   }
 
   Widget _buildScreen() {
+    if (_sessionRestorePending) {
+      return _SessionReconnect(onRetry: _retrySessionRestore);
+    }
     if (bootstrapping && widget.initialScreen == 0) {
       return const _SessionLoading();
     }
@@ -6623,6 +6655,54 @@ class _Splash extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SessionReconnect extends StatelessWidget {
+  const _SessionReconnect({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: mint,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off_rounded, color: green, size: 48),
+              const SizedBox(height: 16),
+              Text(
+                tr(context, 'Ожидаем соединение'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: ink,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                tr(
+                  context,
+                  'Для доступа к черновикам нужно подтвердить вход. После восстановления связи проверка повторится автоматически.',
+                ),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: ink),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: onRetry,
+                child: Text(tr(context, 'Повторить проверку')),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
