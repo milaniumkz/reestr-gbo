@@ -1,0 +1,53 @@
+name: Isolated ERSI draft verification
+on:
+  push:
+    branches: [qa/ersi-draft-verify-dec13]
+permissions:
+  contents: read
+concurrency:
+  group: isolated-ersi-drafts-dec13
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DATABASE_URL: ''
+      REDIS_URL: ''
+      OPENAI_API_KEY: ''
+      AI_API_KEY: ''
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - name: Draft and inspection Dart regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(find test -maxdepth 1 -type f \( -name '*draft*test.dart' -o -name 'inspection*test.dart' -o -name 'quality_certificate_uploads_test.dart' -o -name 'session_password_test.dart' \) | sort)
+          (( ${#tests[@]} >= 7 ))
+          flutter test --no-pub --reporter expanded "${tests[@]}"
+      - run: node --test scripts/web_startup.test.cjs scripts/identity_camera_readiness.test.cjs scripts/web_release_worker.test.cjs
+      - run: python3 scripts/check_localization.py
+      - run: flutter build web --release --no-pub --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production
+      - run: npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+      - name: Loopback-only browser acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_as="$(id -un)"
+          test "$(command -v google-chrome)" = /usr/bin/google-chrome
+          sudo unshare --net -- /bin/bash -ceu '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            exec runuser -u "$1" -- env NODE_PATH="$2" CHROMIUM_PATH=/usr/bin/google-chrome bash scripts/check_web_drafts.sh
+          ' bash "$run_as" "$RUNNER_TEMP/ersi-browser/node_modules"
