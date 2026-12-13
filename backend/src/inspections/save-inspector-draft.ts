@@ -1,4 +1,4 @@
-import {BadRequestException,ConflictException,ForbiddenException} from '@nestjs/common';
+import {BadRequestException,ConflictException,ForbiddenException,ServiceUnavailableException} from '@nestjs/common';
 import {Prisma} from '@prisma/client';
 import {PrismaService} from '../prisma/prisma.service';
 import {RequestUser} from '../common/current-user';
@@ -20,6 +20,59 @@ export type InspectorDraftData = QualityReviewData & {
 };
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const text=(value:unknown,label:string)=>{if(typeof value!=='string'||!value.trim())throw new BadRequestException('Заполните: '+label);return value.trim();};
+// Prisma omits undefined write fields. Compare only the exact normalized
+// fields this operation would write, including Date values and explicit nulls.
+function sameDraftValues(actual:object,expected:Record<string,unknown>) {
+ const row=actual as Record<string,unknown>;
+ return Object.entries(expected).every(([key,value])=>{
+  if(value===undefined)return true;
+  if(value instanceof Date)return row[key] instanceof Date && (row[key] as Date).getTime()===value.getTime();
+  return row[key]===value;
+ });
+}
+
+
+
+// PostgreSQL Serializable may abort even disjoint row updates when a flood of
+// concurrent inspection mutations touches the same index pages. Limit only
+// short atomic inspection transactions in this worker; never queue whole
+// upload/status operations or loosen the database isolation.
+const atomicDraftSaveLimit=2, atomicDraftQueueLimit=100, atomicDraftQueueWaitMs=12000;
+let activeAtomicDraftSaves=0;
+type AtomicDraftWaiter={activate:()=>void};
+const atomicDraftWaiters:AtomicDraftWaiter[]=[];
+function draftSaveBusy() {
+ return new ServiceUnavailableException({
+  code:'INSPECTION_SAVE_BUSY',
+  message:'Сервер занят сохранением инспекций. Повторите сохранение немного позже.',
+ });
+}
+async function enterAtomicDraftSave():Promise<()=>void> {
+ if(activeAtomicDraftSaves<atomicDraftSaveLimit){
+  activeAtomicDraftSaves++;
+  return leaveAtomicDraftSave;
+ }
+ if(atomicDraftWaiters.length>=atomicDraftQueueLimit)throw draftSaveBusy();
+ return new Promise((resolve,reject)=>{
+  const waiter={activate:()=>{clearTimeout(timer);resolve(leaveAtomicDraftSave);}};
+  const timer=setTimeout(()=>{
+   const index=atomicDraftWaiters.indexOf(waiter);
+   if(index<0)return;
+   atomicDraftWaiters.splice(index,1);reject(draftSaveBusy());
+  },atomicDraftQueueWaitMs);
+  atomicDraftWaiters.push(waiter);
+ });
+}
+function leaveAtomicDraftSave() {
+ const next=atomicDraftWaiters.shift();
+ if(next)next.activate();
+ else activeAtomicDraftSaves--;
+}
+async function withAtomicDraftSave<T>(operation:()=>Promise<T>):Promise<T>{
+ const done=await enterAtomicDraftSave();
+ try{return await operation();}
+ finally{done();}
+}
 
 /** One transaction for the inspection and all of its business data. The private
  * draft UUID also identifies a new business record, so a lost response is safe. */
@@ -46,7 +99,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
  // the editor lease, version, VIN, cylinder and certificate constraints.
  for(let attempt=0;;attempt++){
  try {
-  return await db.$transaction(async tx=>{
+  return await withAtomicDraftSave(()=>db.$transaction(async tx=>{
    const member=await tx.organizationMember.findFirst({where:{userId:actor.sub,organizationId:input.organizationId,role:{in:['inspector','inspection_org']},organization:{status:'active',type:'inspection_org'}}});
    if(!member)throw new ForbiddenException('Создание инспекции доступно только инспектору своего ИО');
    // Lock the saved form too: a newer edit on another device must not be lost.
@@ -78,6 +131,20 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    if(await tx.certificate.findUnique({where:{organizationId_number:{organizationId:input.organizationId,number}}}))throw new ConflictException('Свидетельство с таким номером уже есть в этом инспекционном органе');
    const pair=cylinderPair(input,serialNumber,current??undefined,input.inspectionDate,true,input.cylinder.fuelType);
    const previous=current?await tx.vehicle.findUniqueOrThrow({where:{id:current.vehicleId},include:{owners:true,cylinders:true}}):null;
+   const vehicleData={vin,plateNumber,normalizedPlate:plateNumber.replace(/[^0-9a-zA-Zа-яА-Я]/g,'').toUpperCase(),vinLast3:vin.slice(-3),make:input.vehicle.make?.trim()||'Не указано',model:input.vehicle.model?.trim()||'Не указано',year:year??null};
+   const ownerData={userId:null,phone,fullName,address:ownerAddress,...identity};
+   const cylinderData={serialNumber,manufacturer,shape,volumeLiters:input.cylinder.volumeLiters,reducerName,controlUnitName,producedAt,...period};
+   const data={certificateNumber:number,...pair,lat:input.lat,lng:input.lng,address};
+   // A lost success response often causes the exact original draft save to
+   // be repeated. After permission/version/lease/status guards and both row
+   // locks above, an identical same-UUID save is already proved by the rows.
+   // Do not write index pages, move updatedAt or append a second audit event.
+   if(current && current.id===source.id && previous &&
+      previous.owners.length===1 && previous.cylinders.length===1 &&
+      sameDraftValues(current,data) && sameDraftValues(previous,vehicleData) &&
+      sameDraftValues(previous.owners[0],ownerData) && sameDraftValues(previous.cylinders[0],cylinderData)){
+    return current.id;
+   }
    const byVin=await tx.vehicle.findUnique({where:{vin},include:{owners:true,cylinders:true}});
    if(previous&&byVin&&byVin.id!==previous.id)throw new ConflictException('Этот VIN уже принадлежит другой записи автомобиля. Обратитесь к администратору');
    const existing=previous||byVin;
@@ -86,25 +153,21 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
     const issued=await tx.certificate.count({where:{vehicleId:existing.id}});
     if(shared||issued)throw new ConflictException('Нельзя менять VIN или идентичность баллона автомобиля с другими инспекциями. Обратитесь к администратору');
    }
-   const vehicleData={vin,plateNumber,normalizedPlate:plateNumber.replace(/[^0-9a-zA-Zа-яА-Я]/g,'').toUpperCase(),vinLast3:vin.slice(-3),make:input.vehicle.make?.trim()||'Не указано',model:input.vehicle.model?.trim()||'Не указано',year:year??null};
    const vehicle=existing?await tx.vehicle.update({where:{id:existing.id},data:vehicleData}):await tx.vehicle.create({data:vehicleData});
    await assertCylinderAvailable(tx,{serialNumber,manufacturer,shape},vehicle.id);
    await assertSecondCylinderUnique(tx,pair,vehicle.id);
    const owner=existing?.owners[0];
-   const ownerData={userId:null,phone,fullName,address:ownerAddress,...identity};
    if(owner)await tx.vehicleOwner.update({where:{id:owner.id},data:ownerData});
    else await tx.vehicleOwner.create({data:{vehicleId:vehicle.id,...ownerData}});
    // An existing draft edits its original cylinder, rather than accumulating old
    // cylinder identities which can falsely block later inspections.
    const cylinder=existing?.cylinders[0];
-   const cylinderData={serialNumber,manufacturer,shape,volumeLiters:input.cylinder.volumeLiters,reducerName,controlUnitName,producedAt,...period};
    if(cylinder)await tx.gasCylinder.update({where:{id:cylinder.id},data:cylinderData});
    else await tx.gasCylinder.create({data:{vehicleId:vehicle.id,...cylinderData}});
-   const data={certificateNumber:number,...pair,lat:input.lat,lng:input.lng,address};
    const saved=current?await tx.inspection.update({where:{id:current.id},data}):await tx.inspection.create({data:{id:input.draftKey,organizationId:input.organizationId,vehicleId:vehicle.id,createdById:source.userId,status:'draft',requireApplicantPhotos:true,...data}});
    await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.save',entity:'inspection',entityId:saved.id,metadata:{privateDraftId:input.draftKey,vehicleId:vehicle.id,previousVin:previous?.vin,vin,certificateNumber:number,continued:!!current,lat:input.lat,lng:input.lng,address,addressSource:"reverse_geocoding"}}});
    return saved.id;
-  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000});
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000}));
  }catch(e){
   const dbError=e as {code?:string;meta?:{code?:string}};
   if(dbError?.code==='P2034'||(dbError?.code==='P2010'&&dbError.meta?.code==='40001')){

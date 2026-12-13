@@ -49,3 +49,51 @@ describe('atomic inspector draft location',()=>{
   expect(f.db.inspection.findUnique).not.toHaveBeenCalled();expect(f.resolve).not.toHaveBeenCalled();
  });
 });
+
+describe('bounded atomic save admission',()=>{
+ it('admits two transactions, queues FIFO and frees a slot after an error',async()=>{
+  const {saveInspectorDraft}=await import('./save-inspector-draft');
+  const {ConflictException}=await import('@nestjs/common');
+  const entered:number[]=[];
+  const slots=new Map<number,{resolve:(id:string)=>void;reject:(err:Error)=>void}>();
+  const waitTurn=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  const calls=[0,1,2,3].map(index=>{
+   const db={$transaction:jest.fn(()=>new Promise<string>((resolve,reject)=>{
+    entered.push(index);slots.set(index,{resolve,reject});
+   }))};
+   return saveInspectorDraft(db as never,{...actor,sub:'test-'+index},input);
+  });
+  const completed=Promise.allSettled(calls);
+  await waitTurn();expect(entered).toEqual([0,1]);
+  slots.get(1)!.reject(new ConflictException('Genuine stale form'));
+  await waitTurn();expect(entered).toEqual([0,1,2]);
+  slots.get(0)!.resolve(id);
+  await waitTurn();expect(entered).toEqual([0,1,2,3]);
+  slots.get(2)!.resolve(id);slots.get(3)!.resolve(id);
+  const result=await completed;
+  expect(result.map(x=>x.status)).toEqual(['fulfilled','rejected','fulfilled','fulfilled']);
+  expect((result[1] as PromiseRejectedResult).reason).toHaveProperty('message','Genuine stale form');
+ });
+ it('expires a waiting save with typed 503 without starting a transaction',async()=>{
+  const {saveInspectorDraft}=await import('./save-inspector-draft');
+  const resolvers:Array<(id:string)=>void>=[];
+  const held={$transaction:jest.fn(()=>new Promise<string>(resolve=>resolvers.push(resolve)))};
+  const queued={$transaction:jest.fn(async()=>id)};
+  jest.useFakeTimers({doNotFake:['setImmediate']});
+  try{
+   const first=[saveInspectorDraft(held as never,actor,input),saveInspectorDraft(held as never,actor,input)];
+   const busy=saveInspectorDraft(queued as never,actor,input).catch(error=>error);
+   expect(held.$transaction).not.toHaveBeenCalled();
+   await jest.advanceTimersByTimeAsync(12000);
+   const error=await busy;
+   expect(error.getStatus()).toBe(503);
+   expect(error.getResponse()).toMatchObject({code:'INSPECTION_SAVE_BUSY'});
+   expect(queued.$transaction).not.toHaveBeenCalled();
+   for(const resolve of resolvers)resolve(id);
+   await Promise.all(first);
+  }finally{
+   for(const resolve of resolvers)resolve(id);
+   jest.useRealTimers();
+  }
+ });
+});
