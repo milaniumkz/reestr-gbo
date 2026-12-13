@@ -1,0 +1,191 @@
+name: ERSI isolated weak-network and 50-inspector smoke
+on:
+  push:
+    branches: [qa/ersi-synthetic-soak-dec13]
+permissions:
+  contents: read
+concurrency:
+  group: ersi-hosted-synthetic-dec13
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env:
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      PW_TEST_SCREENSHOT_NO_FONTS_READY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dd620adff27a185486d0554363647cf6dc28ab1f
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.1"
+          channel: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          test "$(git rev-parse HEAD^{tree})" = 520dd7ada5ee788d1925a3e4398c44f6daf240ed
+          flutter pub get --enforce-lockfile
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production
+          npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+      - name: Repeat actual candidate UI against loopback fixtures only
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/ersi-browser/node_modules" CHROMIUM_PATH=/usr/bin/google-chrome
+          test -x "$CHROMIUM_PATH"
+          cat >"$RUNNER_TEMP/qa-weak-guard.cjs" <<'GBO_GUARD'
+          // Temporary hosted QA helper. Never access a real API or account.
+          'use strict';
+          const browserLibrary = require('playwright');
+          const originalLaunch = browserLibrary.chromium.launch.bind(browserLibrary.chromium);
+          browserLibrary.chromium.launch = async (opts={}) => {
+            const browser=await originalLaunch({...opts,args:[...(opts.args||[]),'--no-sandbox','--lang=ru-RU','--disable-background-networking','--disable-sync','--no-first-run','--disable-quic','--proxy-server=http://127.0.0.1:9','--proxy-bypass-list=127.0.0.1;localhost','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+            const originalContext=browser.newContext.bind(browser);
+            browser.newContext=async(opts={})=>{
+              const context=await originalContext({locale:'ru-RU',...opts,serviceWorkers:'block'});
+              await context.route('**/*', route=>{
+                const u=new URL(route.request().url());
+                return u.protocol==='http:'&&u.hostname==='127.0.0.1'?route.fallback():route.abort('blockedbyclient');
+              });
+              if(process.env.GBO_QA_PROFILE==='slow'){
+                const originalPage=context.newPage.bind(context);
+                context.newPage=async()=>{
+                  const page=await originalPage();
+                  page.setDefaultNavigationTimeout(75000);
+                  const client=await context.newCDPSession(page);
+                  await client.send('Network.enable');
+                  await client.send('Network.emulateNetworkConditions',{offline:false,latency:120,downloadThroughput:450000,uploadThroughput:150000,connectionType:'cellular3g'});
+                  await client.send('Emulation.setCPUThrottlingRate',{rate:2});
+                  return page;
+                };
+              }
+              return context;
+            };
+            return browser;
+          };
+          GBO_GUARD
+          export NODE_OPTIONS="--require $RUNNER_TEMP/qa-weak-guard.cjs"
+          export INSPECTION_TEST_ORIGIN=http://127.0.0.1:8797
+          python3 -m http.server 8797 --bind 127.0.0.1 --directory build/web >"$RUNNER_TEMP/http.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 30); do if curl -fsS "$INSPECTION_TEST_ORIGIN/" -o /dev/null; then break; fi; sleep .3; done
+          curl -fsS "$INSPECTION_TEST_ORIGIN/" -o /dev/null
+          hard=$(date -u -d '2026-12-13 19:00:00' +%s)
+          budget=$(( $(date -u +%s) + 4800 ))
+          if [ "$budget" -lt "$hard" ]; then hard=$budget; fi
+          wave=0
+          while [ "$(date -u +%s)" -lt "$hard" ]; do
+            wave=$(( wave + 1 ))
+            GBO_QA_PROFILE=slow; if [ $((wave%2)) -eq 0 ]; then GBO_QA_PROFILE=normal; fi
+            export GBO_QA_PROFILE
+            for name in native_photo_continuation draft_transport_retry server_drafts own_draft_priority inspection_error_preservation new_inspection_navigation inspection_destination draft_explicit_retry inspection_workspace_roles; do
+              left=$(( hard - $(date -u +%s) ))
+              if [ "$left" -lt 275 ]; then echo "Cutoff guard: no next case"; exit 0; fi
+              echo "Synthetic browser wave=$wave profile=$GBO_QA_PROFILE fixture=$name at $(date -u -Iseconds)"
+              time timeout 270 node "scripts/browser/$name.test.cjs"
+            done
+          done
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    services:
+      postgres:
+        image: postgres:16.16
+        env:
+          POSTGRES_USER: qa_fixture
+          POSTGRES_PASSWORD: qa_temp_not_secret
+          POSTGRES_DB: draft_atomic_test
+        ports: ['127.0.0.1:55462:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgresql://qa_fixture:qa_temp_not_secret@127.0.0.1:55462/draft_atomic_test?connection_limit=12
+      DRAFT_MIGRATION_TEST: isolated-only
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dd620adff27a185486d0554363647cf6dc28ab1f
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          test "$(git rev-parse HEAD^{tree})" = 520dd7ada5ee788d1925a3e4398c44f6daf240ed
+          npm ci
+          npx --no-install prisma migrate deploy
+          npx --no-install prisma generate
+          npx --no-install tsx scripts/test-atomic-draft.ts
+      - name: Repeat 50 parallel synthetic inspector checkpoints and atomic retries
+        run: |
+          set -euo pipefail
+          cat >scripts/qa-hosted-50-synthetic.ts <<'GBO_TEST'
+          import assert from 'node:assert/strict';
+          import {randomUUID} from 'node:crypto';
+          import {PrismaClient} from '@prisma/client';
+          import {InspectionDraftsService} from '../src/inspections/inspection-drafts.service';
+          import {saveInspectorDraft, InspectorDraftData} from '../src/inspections/save-inspector-draft';
+          import {PrismaService} from '../src/prisma/prisma.service';
+          const url=new URL(process.env.DATABASE_URL||'http://invalid');
+          assert.equal(url.protocol,'postgresql:');
+          assert.equal(url.host,'127.0.0.1:55462');
+          assert.equal(url.username,'qa_fixture');
+          assert.equal(url.pathname,'/draft_atomic_test');
+          assert.equal(process.env.DRAFT_MIGRATION_TEST,'isolated-only');
+          const db=new PrismaClient(), svc=db as unknown as PrismaService;
+          const drafts=new InspectionDraftsService(svc,{} as never,{} as never);
+          (async()=>{
+           const org=await db.organization.create({data:{type:'inspection_org',name:'Synthetic 50-inspector wave',status:'active',bin:'qa-'+randomUUID()}});
+           const users=[];
+           for(let i=0;i<50;i++){
+            const user=await db.user.create({data:{phone:'qa-'+randomUUID(),fullName:'Synthetic inspector',mustChangePassword:false}});
+            await db.organizationMember.create({data:{organizationId:org.id,userId:user.id,role:'inspector'}});
+            const session=await db.session.create({data:{userId:user.id,refreshHash:randomUUID(),expiresAt:new Date(Date.now()+3600000)}});
+            const actor={sid:session.id,sub:user.id,phone:user.phone,roles:['inspection_org']};
+            users.push({actor,id:randomUUID(),tag:randomUUID().replaceAll('-','').slice(0,15).toUpperCase()});
+           }
+           const started=Date.now();
+           const run=await Promise.allSettled(users.map(async ({actor,id,tag})=>{
+            const fields={organizationId:org.id,localDraftId:id,ownerName:'Test Owner',screen:20};
+            const checkpoint=await drafts.save(actor,id,{organizationId:org.id,version:0,fields});
+            const input:InspectorDraftData={draftKey:id,draftVersion:checkpoint.version,organizationId:org.id,certificateNumber:'QA-'+tag,inspectionDate:'2026-12-04',lat:51.1,lng:71.4,address:'Synthetic location',owner:{fullName:'Test Owner',phone:'',address:'Synthetic address'},vehicle:{vin:'VIN'+tag,plateNumber:'QA'+tag.slice(0,8),make:'Toyota',model:'Camry',year:2020},cylinder:{serialNumber:'CYL-'+tag,manufacturer:'Test',shape:'Тороидальный',volumeLiters:54,fuelType:'СНГ',producedAt:'2021-01-01',reducerName:'Reducer',controlUnitName:'ECU'},usesTwoCylinders:false};
+            // Discard committed result, then replay exactly once with the same version.
+            await saveInspectorDraft(svc,actor,input);
+            assert.equal(await saveInspectorDraft(svc,actor,input),id);
+            assert.equal(await db.inspection.count({where:{id,organizationId:org.id}}),1);
+            assert.equal(await db.vehicle.count({where:{vin:input.vehicle.vin}}),1);
+            assert.equal(await db.gasCylinder.count({where:{serialNumber:input.cylinder.serialNumber}}),1);
+            assert.equal(await db.auditLog.count({where:{entityId:id,action:'inspection.draft.save'}}),1);
+            assert.equal((await drafts.detail(actor,id)).fields.ownerName,'Test Owner');
+            return Date.now()-started;
+           }));
+           const failed=run.flatMap(r=>r.status==='rejected'?[{kind:r.reason?.constructor?.name,status:r.reason?.getStatus?.(),code:r.reason?.code,assertion:r.reason?.code==='ERR_ASSERTION'?r.reason.message:undefined}]:[]);
+           console.log(JSON.stringify({workload:'50 parallel checkpoint/atomic create/discarded committed ACK/exact replay checks',ok:50-failed.length,failed,elapsedMs:Date.now()-started}));
+           assert.equal(failed.length,0);
+           assert.equal(await db.inspection.count({where:{organizationId:org.id}}),50);
+          })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>db.$disconnect());
+          GBO_TEST
+          hard=$(date -u -d '2026-12-13 19:00:00' +%s)
+          budget=$(( $(date -u +%s) + 4800 ))
+          if [ "$budget" -lt "$hard" ]; then hard=$budget; fi
+          wave=0
+          while [ "$((hard - $(date -u +%s)))" -ge 125 ]; do
+            wave=$((wave+1))
+            echo "Synthetic database wave=$wave at $(date -u -Iseconds)"
+            time timeout 120 npx --no-install tsx scripts/qa-hosted-50-synthetic.ts
+            for n in $(seq 1 150); do
+              if [ "$(date -u +%s)" -ge "$hard" ]; then exit 0; fi
+              sleep 5
+            done
+          done
