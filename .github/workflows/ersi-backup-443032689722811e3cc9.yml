@@ -1,0 +1,268 @@
+name: Resumable ERSI backup read lease
+on:
+  push:
+    branches: [ops/ersi-backup-443032689722811e3cc9]
+    paths: ['.github/workflows/ersi-backup-443032689722811e3cc9.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  transfer-access:
+    if: github.repository == 'milaniumkz/reestr-gbo' && github.actor == 'milaniumkz'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - name: Set up expiring access to backup files only
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          host="${DEPLOY_HOST:?}"
+          user="${DEPLOY_USER:-root}"
+          test "$user" = root
+          getent ahostsv4 "$host" | awk '{print $1}' | sort -u | grep -Fxq '89.207.255.42'
+          test "$(date +%s)" -lt '1797152108'
+          tmp="$(mktemp -d)"
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null; rm -f "$tmp/known_hosts"; rmdir "$tmp"' EXIT
+          printf '%s\n' "${KNOWN_HOSTS:?}" > "$tmp/known_hosts"
+          printf '%s\n' "${DEPLOY_KEY:?}" | ssh-add - >/dev/null 2>&1
+          unset DEPLOY_KEY KNOWN_HOSTS
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=15 "$user@$host" '/bin/bash -s' <<'ERSI_REMOTE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          lease='/run/ersi-backup-443032689722811e3cc9'
+          auth='/root/.ssh/authorized_keys'
+          expires='1797152108'
+          if [[ "$(id -u)" != '0' || "$(date +%s)" -ge "$expires" ]]; then exit 17; fi
+          test -d /opt/reestr/backups
+          test ! -L /opt/reestr/backups
+          test -f /run/lock/reestr-backup.lock
+          test ! -L /root/.ssh
+          test -f "$auth"
+          test ! -L "$auth"
+          case "$(stat -c '%u:%h' "$auth")" in 0:1) ;; *) exit 18 ;; esac
+          mkdir -m 0700 "$lease"
+          printf '%s\n' "$expires" > "$lease/expires"
+          cat > "$lease/reader.py" <<'ERSI_READER'
+          #!/usr/bin/python3
+          """Time-bound, noninteractive, read-only export of completed backup sets."""
+          import datetime, fcntl, hashlib, json, os, re, stat, sys, time
+          
+          ROOT='/opt/reestr/backups'
+          LEASE='/run/ersi-backup-443032689722811e3cc9'
+          LOCK='/run/lock/reestr-backup.lock'
+          STAMP=re.compile(r'[0-9]{8}T[0-9]{6}Z')
+          NAMES={'manifest.json','postgres.dump','storage.tar.gz'}
+          D=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+          R=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+          
+          def meta(st):
+              return {'dev':st.st_dev,'ino':st.st_ino,'size':st.st_size,'mtime_ns':st.st_mtime_ns}
+          
+          def file(dirfd,name):
+              fd=os.open(name,R,dir_fd=dirfd)
+              st=os.fstat(fd)
+              if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size<=0:
+                  os.close(fd)
+                  raise ValueError()
+              return os.fdopen(fd,'rb')
+          
+          def entries(rootfd,stamp):
+              if not STAMP.fullmatch(stamp):
+                  raise ValueError()
+              datetime.datetime.strptime(stamp,'%Y%m%dT%H%M%SZ')
+              df=os.open(stamp,D,dir_fd=rootfd)
+              try:
+                  if os.fstat(df).st_dev!=os.fstat(rootfd).st_dev:
+                      raise ValueError()
+                  with file(df,'manifest.json') as src:
+                      mark=src.read(16385)
+                      if len(mark)>16384:raise ValueError()
+                      manifest=json.loads(mark)
+                  if manifest.get('createdAt')!=stamp or manifest.get('appDir')!='/opt/reestr/app' or manifest.get('database')!='postgres':
+                      raise ValueError()
+                  scope=manifest.get('scope','full')
+                  if scope not in ('full','database'):
+                      raise ValueError()
+                  names=('manifest.json','postgres.dump','storage.tar.gz') if scope=='full' else ('manifest.json','postgres.dump')
+                  files={}
+                  for name in names:
+                      with file(df,name) as fd:
+                          st=os.fstat(fd.fileno())
+                          if st.st_dev!=os.fstat(df).st_dev:raise ValueError()
+                          files[name]=meta(st)
+                  return df,{'id':stamp,'scope':scope,'files':files}
+              except Exception:
+                  os.close(df)
+                  raise
+          
+          def main():
+              with open(LEASE+'/expires','r',encoding='ascii') as data:
+                  deadline=int(data.read())
+              if time.time()>=deadline or os.path.exists(LEASE+'/revoked'):
+                  raise PermissionError()
+              parts=os.getenv('SSH_ORIGINAL_COMMAND','').split()
+              if parts==['receipt-public-key']:
+                  with open(LEASE+'/receipt-public.pem','rb') as k:
+                      sys.stdout.buffer.write(k.read())
+                  return
+              inventory=parts==['inventory']
+              kind=parts[0] if parts else ''
+              normal=(kind in ('read','digest') and len(parts)==7) or (kind=='range' and len(parts)==9)
+              if not inventory and not (normal and parts[2] in NAMES and all(re.fullmatch(r'[0-9]{1,22}',p) for p in parts[3:])):
+                  raise PermissionError()
+              lock=os.open(LOCK,R)
+              try:
+                  if not stat.S_ISREG(os.fstat(lock).st_mode):
+                      raise ValueError()
+                  fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                  root=os.open(ROOT,D)
+                  try:
+                      if parts==['inventory']:
+                          found=[]
+                          unfinished=0
+                          for item in sorted(os.listdir(root),reverse=True):
+                              if not STAMP.fullmatch(item):continue
+                              try:
+                                  df,obj=entries(root,item)
+                              except (OSError,ValueError,AttributeError):
+                                  unfinished+=1
+                                  continue
+                              os.close(df)
+                              found.append(obj)
+                          usage=os.fstatvfs(root)
+                          print(json.dumps({'sets':found,'unfinished':unfinished,'server_free':usage.f_bavail*usage.f_frsize,'expires':deadline}))
+                          return
+                      stamp,name=parts[1:3]
+                      expected=dict(zip(('dev','ino','size','mtime_ns'),map(int,parts[3:7])))
+                      start,extent=map(int,parts[7:9]) if kind=='range' else (0,expected['size'])
+                      if start<0 or not (0<extent<=expected['size']-start) or (kind=='range' and extent>256*2**20):
+                          raise PermissionError()
+                      df,obj=entries(root,stamp)
+                      try:
+                          if obj['files'].get(name)!=expected:raise ValueError()
+                          src=file(df,name)
+                          if meta(os.fstat(src.fileno()))!=expected:
+                              src.close();raise ValueError()
+                      finally:os.close(df)
+                  finally:os.close(root)
+              finally:os.close(lock)
+              # Completed objects are immutable. Hold the opened inode but not the
+              # scheduler's lock during the download. Reject a changed object.
+              h=hashlib.sha256()
+              n=0
+              with src:
+                  src.seek(start)
+                  while n<extent:
+                      if time.time()>=deadline or os.path.exists(LEASE+'/revoked'):
+                          raise PermissionError()
+                      block=src.read(min(2**20,extent-n))
+                      if not block:raise ValueError()
+                      h.update(block)
+                      n+=len(block)
+                      if kind!='digest':sys.stdout.buffer.write(block)
+                  if n!=extent or meta(os.fstat(src.fileno()))!=expected:
+                      raise ValueError()
+              sys.stdout.buffer.flush()
+              if kind=='range':
+                  print('ERSI_BACKUP_RANGE_SHA256 '+h.hexdigest()+' '+str(start)+' '+str(n),file=sys.stderr)
+              else:
+                  print('ERSI_BACKUP_SHA256 '+h.hexdigest()+' '+str(n),file=sys.stderr)
+          
+          if __name__=='__main__':
+              try: main()
+              except BlockingIOError:
+                  print('ERSI_BACKUP_BUSY',file=sys.stderr)
+                  sys.exit(75)
+              except (OSError,ValueError,TypeError,AttributeError):
+                  print('ERSI_BACKUP_REJECTED',file=sys.stderr)
+                  sys.exit(64)
+          ERSI_READER
+          cat > "$lease/revoke.py" <<'ERSI_REVOKE'
+          #!/usr/bin/python3
+          import fcntl,os,pathlib,stat,tempfile
+          LEASE=pathlib.Path('/run/ersi-backup-443032689722811e3cc9')
+          MARKER=b' ersi-backup-443032689722811e3cc9'
+          AUTH=pathlib.Path('/root/.ssh/authorized_keys')
+          if not LEASE.is_dir() or LEASE.is_symlink():raise SystemExit('Lease path not present')
+          rev=os.open(LEASE/'revoked',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600);os.close(rev)
+          lf=os.open('/run/lock/ersi-backup-auth.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+          try:
+           fcntl.flock(lf,fcntl.LOCK_EX)
+           old=os.open(AUTH,os.O_RDONLY|os.O_NOFOLLOW)
+           with os.fdopen(old,'rb') as inp:
+            initial=os.fstat(inp.fileno())
+            if not stat.S_ISREG(initial.st_mode) or initial.st_uid!=0:raise SystemExit('Unexpected key file')
+            data=inp.read(1048577)
+           if len(data)>1048576:raise SystemExit('Key file exceeds limit')
+           lines=data.splitlines(keepends=True)
+           select=[line for line in lines if line.rstrip(b'\r\n').endswith(MARKER) and line.startswith(b'restrict,expiry-time="')]
+           if len(select)>1:raise SystemExit('Ambiguous key marker; SSH expiry still applies')
+           if select:
+            fd,name=tempfile.mkstemp(prefix='.ersi-authorized-',dir=str(AUTH.parent))
+            try:
+             st=AUTH.lstat()
+             if (st.st_dev,st.st_ino,st.st_mtime_ns)!=(initial.st_dev,initial.st_ino,initial.st_mtime_ns):
+              raise SystemExit('Key file changed; SSH expiry still applies')
+             os.fchmod(fd,stat.S_IMODE(initial.st_mode))
+             os.fchown(fd,initial.st_uid,initial.st_gid)
+             with os.fdopen(fd,'wb') as out:
+              out.writelines(line for line in lines if line!=select[0]);out.flush();os.fsync(out.fileno())
+             os.replace(name,AUTH)
+            finally:
+             if os.path.exists(name):os.unlink(name)
+          finally:os.close(lf)
+          p=LEASE/'receipt-private.pem'
+          if p.is_file() and not p.is_symlink():p.unlink()
+          print('ERSI_BACKUP_ACCESS_REVOKED')
+          ERSI_REVOKE
+          chmod 0700 "$lease/reader.py" "$lease/revoke.py"
+          /usr/bin/python3 -I -m py_compile "$lease/reader.py" "$lease/revoke.py"
+          /usr/bin/openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$lease/receipt-private.pem" 2>/dev/null
+          /usr/bin/openssl pkey -in "$lease/receipt-private.pem" -pubout -out "$lease/receipt-public.pem" 2>/dev/null
+          export AUTH_PATH="$auth"
+          export ERSI_PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMRnheJrDqPrb64Ge6afkN+aln7joEqF4u4REMjzCf8+ ersi-backup-443032689722811e3cc9'
+          export LEASE_DIR="$lease"
+          export SSH_UNTIL="$(date -u -d "@$expires" +%Y%m%d%H%M%SZ)"
+          export ERSI_CONTROL_TAG='ersi-backup-443032689722811e3cc9'
+          # Fail closed if automatic revocation cannot be scheduled. Never modify sshd.
+          remaining=$(( expires - $(date +%s) ))
+          test "$remaining" -gt 0
+          /usr/bin/systemd-run --quiet --collect --on-active="${remaining}s" --unit='ersi-backup-443032689722811e3cc9-expiry' /usr/bin/python3 -I "$lease/revoke.py"
+          systemctl is-active --quiet 'ersi-backup-443032689722811e3cc9-expiry.timer'
+          /usr/bin/python3 -I - <<'ERSI_AUTH'
+          import fcntl,os,pathlib,re,stat
+          path=pathlib.Path(os.environ['AUTH_PATH'])
+          pub=os.environ['ERSI_PUB']
+          expiry=os.environ['SSH_UNTIL']
+          lease=os.environ['LEASE_DIR']
+          marker=' '+os.environ['ERSI_CONTROL_TAG']
+          if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/=]+ ersi-backup-[a-f0-9]{20}',pub):raise SystemExit(19)
+          line=(f'restrict,expiry-time="{expiry}",command="/usr/bin/python3 -I {lease}/reader.py" '+pub+'\n').encode()
+          lock=os.open('/run/lock/ersi-backup-auth.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+          try:
+           fcntl.flock(lock,fcntl.LOCK_EX)
+           fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_NOFOLLOW)
+           with os.fdopen(fd,'r+b') as f:
+            v=os.fstat(f.fileno())
+            if not stat.S_ISREG(v.st_mode) or v.st_uid!=0 or v.st_nlink!=1 or v.st_mode&0o022:raise SystemExit(20)
+            f.seek(0);old=f.read(1048577)
+            if len(old)>1048576 or marker.encode() in old:raise SystemExit(21)
+            if old and not old.endswith(b'\n'):raise SystemExit(23)
+            f.write(line);f.flush();os.fsync(f.fileno())
+            f.seek(0)
+            if not f.read().endswith(line):raise SystemExit(22)
+          finally:os.close(lock)
+          ERSI_AUTH
+          printf '%s\n' 'ERSI_BACKUP_READ_LEASE_READY'
+          ERSI_REMOTE
