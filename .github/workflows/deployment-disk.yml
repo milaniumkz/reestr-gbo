@@ -27,20 +27,10 @@ jobs:
           ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           date -u
-          df -B1 /
           free -b
-          du -x -B1 --max-depth=1 / /opt/reestr /opt/reestr-test /var /var/lib /root 2>/dev/null | sort -n | tail -60 || true
-          du -x -B1 --max-depth=2 /opt/reestr/app /opt/reestr/storage /opt/reestr-test/app 2>/dev/null | sort -n | tail -35
-          python3 - <<'BACKUPS'
-          import json
-          from pathlib import Path
-          for p in sorted(Path('/opt/reestr/backups').iterdir()):
-              if not p.is_dir():continue
-              sizes={q.name:q.stat().st_size for q in p.iterdir() if q.is_file() and q.name in ['postgres.dump','storage.tar.gz','manifest.json']}
-              if sizes:print(json.dumps({'backup':p.name,'bytes':sizes}))
-          BACKUPS
-          ps -eo comm,rss,pcpu --sort=-rss | head -22
-          docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.MemPerc}}'
-          docker system df
-          systemctl list-timers --all --no-pager | head -18
+          du -x -B1 --max-depth=1 /opt/reestr/backups /opt/reestr-test /var /var/lib
+          for unit in reestr-backend reestr-admin reestr-tech reestr-test-backend reestr-test-admin; do
+            systemctl show "$unit" --property=Id --property=ActiveState --property=MainPID --property=MemoryCurrent
+          done
+          grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|SwapTotal):' /proc/meminfo
           REMOTE
