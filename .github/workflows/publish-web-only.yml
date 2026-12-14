@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      NEW: 7d333942e632d0915767a93a859b30d3e365ec8f
+      NEW: 31fa941041efefdb49f2033b626b382ae1929512
       OLD: dd620adff27a185486d0554363647cf6dc28ab1f
       TARGET: ${{ inputs.ref }}
     steps:
@@ -72,9 +72,9 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 40); do
-            rows="$(gh run view 49231191949 --repo milaniumkz/reestr-gbo --json headSha,status,conclusion --jq '[.headSha,.status,.conclusion]|@tsv')"
+            rows="$(gh run view 49231816434 --repo milaniumkz/reestr-gbo --json headSha,status,conclusion --jq '[.headSha,.status,.conclusion]|@tsv')"
             read -r sha status conclusion <<< "$rows"
-            test "$sha" = ab27d00e9e76df5606cab9179d1ebf3db6f877d1
+            test "$sha" = 4b9bd18cb02251ff7d68df85220e06af81cf6438
             if [[ "$status" = completed ]]; then
               test "$conclusion" = success
               exit 0
