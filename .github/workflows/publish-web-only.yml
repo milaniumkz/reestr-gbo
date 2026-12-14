@@ -72,9 +72,9 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 40); do
-            rows="$(gh run view 49229796466 --repo milaniumkz/reestr-gbo --json headSha,status,conclusion --jq '[.headSha,.status,.conclusion]|@tsv')"
+            rows="$(gh run view 49231191949 --repo milaniumkz/reestr-gbo --json headSha,status,conclusion --jq '[.headSha,.status,.conclusion]|@tsv')"
             read -r sha status conclusion <<< "$rows"
-            test "$sha" = 643803b87d386fcd8570056fe1ebb358f8359fdb
+            test "$sha" = ab27d00e9e76df5606cab9179d1ebf3db6f877d1
             if [[ "$status" = completed ]]; then
               test "$conclusion" = success
               exit 0
