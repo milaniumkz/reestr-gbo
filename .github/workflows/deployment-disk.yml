@@ -15,7 +15,7 @@ jobs:
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
-      - name: Keep two full backups and remove obsolete builds and APK downloads
+      - name: Read only aggregate conflict indicators for inspection 11292
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -24,4 +24,7 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-          bash ops/reclaim-production-storage.sh
+          remote=$(ssh "$DEPLOY_USER@$DEPLOY_HOST" 'mktemp -d /tmp/ersi-counts-11292.XXXXXX')
+          trap 'ssh "$DEPLOY_USER@$DEPLOY_HOST" "rm -rf -- $remote"' EXIT
+          scp ops/inspect-11292-counts.cjs "$DEPLOY_USER@$DEPLOY_HOST:$remote/check.cjs"
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "set -a; source /opt/reestr/app/backend/.env; set +a; node '$remote/check.cjs'"
