@@ -1,0 +1,95 @@
+name: ERSI text and photo recovery on weak devices
+on:
+  push:
+    branches: [qa/ersi-mobile-input-dec14]
+permissions:
+  contents: read
+jobs:
+  flutter-and-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    env:
+      DATABASE_URL: ''
+      REDIS_URL: ''
+      OPENAI_API_KEY: ''
+      AI_API_KEY: ''
+      AI_PROVIDER: stub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 31fa941041efefdb49f2033b626b382ae1929512
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact source and Flutter regression suite
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = 3781b58ccf222186ca6ac16ed3dff9cb1071eef0
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub --reporter expanded
+          node --test scripts/web_startup.test.cjs scripts/identity_camera_readiness.test.cjs scripts/web_release_worker.test.cjs
+          python3 scripts/check_localization.py
+      - name: Compile web and a camera harness for fake devices
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ersi-camera"
+          flutter build web --release --no-pub --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production
+          dart compile js --packages=.dart_tool/package_config.json scripts/browser/camera_harness.dart -o "$RUNNER_TEMP/ersi-camera/harness.js"
+          printf '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><script defer src="harness.js"></script>' > "$RUNNER_TEMP/ersi-camera/index.html"
+          npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+      - name: Camera, offline retry, and new inspection on localhost only
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/ersi-browser/node_modules"
+          export CHROMIUM_PATH=/usr/bin/google-chrome
+          export INSPECTION_TEST_ORIGIN=http://127.0.0.1:8788
+          export CAMERA_TEST_URL=http://127.0.0.1:8786/
+          test -x "$CHROMIUM_PATH"
+          cat > "$RUNNER_TEMP/browser-guard.cjs" <<'NODE'
+          const lib=require('playwright');
+          const launch=lib.chromium.launch.bind(lib.chromium);
+          lib.chromium.launch=async(opts={})=>{
+            const browser=await launch({...opts,args:[...(opts.args||[]),'--disable-background-networking','--disable-sync','--no-first-run','--disable-quic','--proxy-server=http://127.0.0.1:9','--proxy-bypass-list=127.0.0.1;localhost','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+            const newContext=browser.newContext.bind(browser);
+            browser.newContext=async(opts={})=>{
+              const c=await newContext({locale:'ru-RU',...opts,serviceWorkers:'block'});
+              await c.route('**/*',r=>{const u=new URL(r.request().url());return u.protocol==='http:'&&u.hostname==='127.0.0.1'?r.fallback():r.abort('blockedbyclient');});
+              const next=c.newPage.bind(c);
+              c.newPage=async()=>{
+                const p=await next();p.setDefaultNavigationTimeout(90000);
+                if(process.env.ERSI_SLOW==='1'){
+                  const cd=await c.newCDPSession(p);
+                  await cd.send('Network.enable');
+                  await cd.send('Network.emulateNetworkConditions',{offline:false,latency:120,downloadThroughput:450000,uploadThroughput:150000,connectionType:'cellular3g'});
+                  await cd.send('Emulation.setCPUThrottlingRate',{rate:2});
+                }
+                return p;
+              };
+              return c;
+            };
+            return browser;
+          };
+          NODE
+          export NODE_OPTIONS="--require $RUNNER_TEMP/browser-guard.cjs"
+          python3 -m http.server 8788 --bind 127.0.0.1 --directory build/web >"$RUNNER_TEMP/ersi-web.log" 2>&1 &
+          web=$!
+          python3 -m http.server 8786 --bind 127.0.0.1 --directory "$RUNNER_TEMP/ersi-camera" >"$RUNNER_TEMP/ersi-camera.log" 2>&1 &
+          camera=$!
+          trap 'kill "$web" "$camera" 2>/dev/null || true' EXIT
+          for port in 8788 8786; do
+            for n in $(seq 1 20); do curl -fsS "http://127.0.0.1:$port/" -o /dev/null 2>/dev/null && break; sleep .25; done
+            curl -fsS "http://127.0.0.1:$port/" -o /dev/null
+          done
+          failure=0
+          for script in camera new_inspection_navigation native_photo_continuation draft_transport_retry; do
+            echo "BEGIN weak profile: $script"
+            ERSI_SLOW=1 timeout 250 node "scripts/browser/$script.test.cjs" || failure=1
+          done
+          exit "$failure"
