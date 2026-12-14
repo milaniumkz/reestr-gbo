@@ -12310,7 +12310,9 @@ class _InputState extends State<_Input> {
   @override
   void didUpdateWidget(covariant _Input oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != _controller.text) {
+    // Rebuilds caused by location, autosave or another field do not change
+    // this field's model. Do not overwrite typing/IME input during that frame.
+    if (widget.value != oldWidget.value && widget.value != _controller.text) {
       _controller.value = TextEditingValue(
         text: widget.value,
         selection: TextSelection.collapsed(offset: widget.value.length),
