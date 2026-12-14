@@ -1,4 +1,4 @@
-name: ERSI weak-device verification: active form and camera
+name: ERSI weak-device active form and camera verification
 on:
   push:
     branches: [qa/ersi-draft-active-proxy-dec14]
