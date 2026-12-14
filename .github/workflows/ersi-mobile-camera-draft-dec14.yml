@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 7d333942e632d0915767a93a859b30d3e365ec8f
+          fetch-depth: 3
           persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
@@ -30,7 +30,10 @@ jobs:
       - name: Verify exact source and Flutter regression suite
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^{tree})" = 9a4d1b1604d4d03e5dd10eb664a042a50a6e6ad1
+          baseline=7d333942e632d0915767a93a859b30d3e365ec8f
+          test "$(git rev-parse "$baseline^{tree}")" = 9a4d1b1604d4d03e5dd10eb664a042a50a6e6ad1
+          test "$(git diff --name-only "$baseline" HEAD)" = "$(printf '%s\n' .github/workflows/ersi-mobile-camera-draft-dec14.yml scripts/browser/new_inspection_navigation.test.cjs)"
+          git diff --quiet "$baseline" HEAD -- lib web assets pubspec.yaml pubspec.lock
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub
           flutter test --no-pub --reporter expanded
