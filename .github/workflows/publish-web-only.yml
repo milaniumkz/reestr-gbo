@@ -19,8 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      NEW: 7d02495e1edda855370cab171338871ab55af919
-      OLD: dd620adff27a185486d0554363647cf6dc28ab1f
+      NEW: c7e796e9778ad5795149734508788753905aa1b2
+      OLD: 7d02495e1edda855370cab171338871ab55af919
+      BACKEND: dd620adff27a185486d0554363647cf6dc28ab1f
       TARGET: ${{ inputs.ref }}
     steps:
       - name: Gate exact source or rollback SHA
@@ -55,7 +56,7 @@ jobs:
           test/captured_photo_preview_test.dart
       - name: Check gateway response regressions on the new source
         if: inputs.ref == env.NEW
-        run: flutter test test/api_gateway_response_test.dart
+        run: flutter test test/api_gateway_response_test.dart test/inspection_screen_deadlines_test.dart
       - run: node --test scripts/web_startup.test.cjs scripts/identity_camera_readiness.test.cjs scripts/web_release_worker.test.cjs
       - run: python3 scripts/check_localization.py
       - name: Build exact web source with no APK or asset replacement
@@ -72,9 +73,9 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 40); do
-            rows="$(gh run view 49233060163 --repo milaniumkz/reestr-gbo --json headSha,status,conclusion --jq '[.headSha,.status,.conclusion]|@tsv')"
+            rows="$(gh run view 49234762365 --repo milaniumkz/reestr-gbo --json headSha,status,conclusion --jq '[.headSha,.status,.conclusion]|@tsv')"
             read -r sha status conclusion <<< "$rows"
-            test "$sha" = 5942064a0d8e025c5f56710c600840053917fb37
+            test "$sha" = b33a5fa7d9234a5aa3e7ee71406dfe38844301a9
             if [[ "$status" = completed ]]; then
               test "$conclusion" = success
               exit 0
@@ -97,11 +98,11 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 0600 ~/.ssh/known_hosts
-          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" "bash -s -- '$TARGET' '$NEW' '$OLD'" <<'REMOTE'
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" "bash -s -- '$TARGET' '$NEW' '$OLD' '$BACKEND'" <<'REMOTE'
           set -euo pipefail
           app=/opt/reestr/app
-          target="$1"; new="$2"; old="$3"
-          test "$(cat "$app/VERSION")" = "$old"
+          target="$1"; new="$2"; old="$3"; backend="$4"
+          test "$(cat "$app/VERSION")" = "$backend"
           if [[ "$target" = "$new" ]]; then
             test "$(cat "$app/build/web/frontend-commit.txt")" = "$old"
           else
