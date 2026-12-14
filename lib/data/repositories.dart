@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -537,6 +538,8 @@ class LegalRepository {
 class InspectionRepository {
   InspectionRepository(this._api);
   final ApiClient _api;
+  static const _readLimit = Duration(seconds: 25);
+  static const _statusLimit = Duration(seconds: 35);
 
   Future<String> resolveInspectionAddress(double lat, double lng) async {
     final response = await _api.postJson('/inspections/location/resolve', {
@@ -691,11 +694,20 @@ class InspectionRepository {
             .whereType<Map<String, dynamic>>()
             .map(InspectionSummary.fromJson)
             .toList();
+    final listClock = Stopwatch()..start();
+    Future<Map<String, dynamic>> readPage(String path) {
+      final remaining = _readLimit - listClock.elapsed;
+      if (remaining <= Duration.zero) {
+        return Future.error(TimeoutException('Inspection list timeout'));
+      }
+      return _api.getJson(path).timeout(remaining);
+    }
+
     Future<List<InspectionSummary>> queue() async {
       if (status == null) return [];
       final items = <InspectionSummary>[];
       for (var page = 1; ; page++) {
-        final response = await _api.getJson(
+        final response = await readPage(
           url({'limit': '100', 'page': '$page', 'status': status}),
         );
         final batch = parse(response);
@@ -710,8 +722,8 @@ class InspectionRepository {
     // an old draft submitted today must remain visible until it is processed.
     final results = await Future.wait([
       queue(),
-      _api.getJson(url({'limit': '$limit'})).then(parse),
-    ]);
+      readPage(url({'limit': '$limit'})).then(parse),
+    ], eagerError: true);
     final unique = <String, InspectionSummary>{};
     for (final items in results) {
       for (final item in items) {
@@ -721,8 +733,13 @@ class InspectionRepository {
     return unique.values.toList();
   }
 
-  Future<InspectionSummary> detail(String inspectionId) async {
-    final response = await _api.getJson('/inspections/$inspectionId');
+  Future<InspectionSummary> detail(
+    String inspectionId, {
+    Duration timeout = _readLimit,
+  }) async {
+    final response = await _api
+        .getJson('/inspections/$inspectionId')
+        .timeout(timeout);
     return InspectionSummary.fromJson(response);
   }
 
@@ -750,7 +767,11 @@ class InspectionRepository {
     bool confirmed(InspectionSummary item) =>
         item.id == id && qualityInspectionStatuses.contains(item.status);
     try {
-      final result = await setStatus(id, 'submitted', draftId: draftId);
+      final result = await setStatus(
+        id,
+        'submitted',
+        draftId: draftId,
+      ).timeout(_statusLimit);
       if (confirmed(result)) return result;
     } catch (error, stack) {
       try {
@@ -786,7 +807,8 @@ class InspectionRepository {
         try {
           final record = await detail(
             id,
-          ).timeout(Duration(seconds: attempt == 0 ? 35 : 20));
+            timeout: Duration(seconds: attempt == 0 ? 35 : 20),
+          );
           return matches(record) ? record : null;
         } catch (error) {
           if (!isDraftTransportFailure(error) || attempt == 1) rethrow;
@@ -800,7 +822,7 @@ class InspectionRepository {
         id,
         action,
         confirmed: confirmed,
-      ).timeout(const Duration(seconds: 35));
+      ).timeout(_statusLimit);
       if (matches(result)) return result;
     } catch (error, stack) {
       try {
@@ -818,11 +840,15 @@ class InspectionRepository {
   }
 
   Future<void> claimQualityReview(String id) async {
-    await _api.postJson('/inspections/$id/quality-review/claim', {});
+    await _api
+        .postJson('/inspections/$id/quality-review/claim', {})
+        .timeout(_readLimit);
   }
 
   Future<void> releaseQualityReview(String id) async {
-    await _api.postJson('/inspections/$id/quality-review/release', {});
+    await _api
+        .postJson('/inspections/$id/quality-review/release', {})
+        .timeout(_readLimit);
   }
 
   Future<InspectionSummary> saveInspectorDraft(
@@ -864,7 +890,9 @@ class InspectionRepository {
   Future<({bool ready, List<String> missing})> readiness(
     String inspectionId,
   ) async {
-    final response = await _api.getJson('/inspections/$inspectionId/readiness');
+    final response = await _api
+        .getJson('/inspections/$inspectionId/readiness')
+        .timeout(_readLimit);
     return (
       ready: response['ready'] == true,
       missing: (response['missing'] as List<dynamic>? ?? const [])

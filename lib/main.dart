@@ -2647,31 +2647,43 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<void> _uploadQualityCertificate({bool second = false}) async {
     final inspection = selectedInspection;
     if (inspection == null || qualityBusy || !_isQualityControl) return;
+    final owner = currentUser?.id;
+    bool current() =>
+        mounted &&
+        currentUser?.id == owner &&
+        _isQualityControl &&
+        screen == 40 &&
+        selectedInspection?.id == inspection.id;
+    setState(() => qualityBusy = true);
     try {
       final file = kIsWeb
           ? await pickLocalFile(const ['pdf', 'jpg', 'jpeg', 'png'])
           : await _pickPluginFile(const ['pdf', 'jpg', 'jpeg', 'png']);
-      if (file == null) return;
-      if (!mounted) return;
-      setState(() {
-        qualityBusy = true;
-        qualityConfirmed = false;
-      });
-      await repositories.inspections.uploadPhoto(
-        inspectionId: inspection.id,
-        type: second ? 'certificate_document_2' : 'certificate_document',
-        filename: file.name,
-        bytes: file.bytes,
-      );
+      if (file == null || !current()) return;
+      setState(() => qualityConfirmed = false);
+      await repositories.inspections
+          .uploadPhoto(
+            inspectionId: inspection.id,
+            type: second ? 'certificate_document_2' : 'certificate_document',
+            filename: file.name,
+            bytes: file.bytes,
+          )
+          .timeout(const Duration(seconds: 90));
       final detail = await repositories.inspections.detail(inspection.id);
-      if (mounted) {
+      if (current()) {
         setState(() {
           selectedInspection = detail;
           apiState = 'Свидетельство загружено. Подтвердите проверку качества.';
         });
       }
     } catch (error) {
-      if (mounted) setState(() => apiState = _apiErrorText(error.toString()));
+      if (current()) {
+        setState(
+          () => apiState = isDraftTransportFailure(error)
+              ? 'Не удалось подтвердить загрузку. Обновите инспекцию перед повтором.'
+              : _apiErrorText(error.toString()),
+        );
+      }
     } finally {
       if (mounted) setState(() => qualityBusy = false);
     }
@@ -5173,6 +5185,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
       return;
     }
+    final owner = currentUser?.id;
+    final workspace = repositories.api.inspectionWorkspace;
+    final from = screen;
+    final intent = ++_inspectionIntent;
+    bool current() =>
+        mounted &&
+        currentUser?.id == owner &&
+        repositories.api.inspectionWorkspace == workspace &&
+        screen == from &&
+        _inspectionIntent == intent;
     setState(() => apiState = 'Загрузка инспекции');
     try {
       String? claimError;
@@ -5184,22 +5206,23 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           claimError = error.message;
         }
       }
+      if (!current()) return;
       final detail = await repositories.inspections.detail(inspection.id);
-      if (_isQualityControl) await _loadMyInspections(silent: true);
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         selectedInspection = detail;
         qualityConfirmed = false;
         apiState = claimError ?? 'Инспекция загружена';
       });
       go(40);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        selectedInspection = inspection;
-        apiState = 'Inspection API error';
-      });
-      go(40);
+      if (_isQualityControl) unawaited(_loadMyInspections(silent: true));
+    } catch (error) {
+      if (!current()) return;
+      setState(
+        () => apiState = error is ApiException
+            ? error.message
+            : 'Не удалось открыть инспекцию. Повторите попытку.',
+      );
     }
   }
 

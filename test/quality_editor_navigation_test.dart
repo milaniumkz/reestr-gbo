@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,8 @@ void main() {
     String role = 'quality_control',
     String status = 'submitted',
     bool failEdit = false,
+    bool enter = true,
+    Completer<http.Response>? pendingDetail,
   }) async {
     t.view.physicalSize = const Size(430, 1400);
     t.view.devicePixelRatio = 1;
@@ -46,6 +49,12 @@ void main() {
         ],
       },
       'photos': [],
+    };
+    final second = {
+      ...record,
+      'id': 'second',
+      'certificateNumber': '888',
+      'vehicle': {'id': 'vehicle-2', 'plateNumber': '888TEST'},
     };
     final repo = AppRepositories(
       api: ApiClient(
@@ -89,11 +98,15 @@ void main() {
           }
           if (r.url.path == '/inspections') {
             result = {
-              'items': [record],
+              'items': [record, if (pendingDetail != null) second],
             };
           }
+          if (r.url.path == '/inspections/second') result = second;
           if (r.url.path == '/inspections/inspection') {
             details++;
+            if (pendingDetail != null && details == 1) {
+              return pendingDetail.future;
+            }
             if (failEdit && details == 2) {
               return http.Response(
                 jsonEncode({'message': 'temporary failure'}),
@@ -113,6 +126,7 @@ void main() {
     );
     await t.pumpWidget(MaterialApp(home: ErsiDemo(repositories: repo)));
     await t.pumpAndSettle();
+    if (!enter) return;
     final card = find.text('777TEST').first;
     await t.ensureVisible(card);
     await t.tap(card);
@@ -169,6 +183,62 @@ void main() {
     expect(find.text('Исправление инспекции'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
+  http.Response delayedFirstRecord() => http.Response(
+    jsonEncode({
+      'id': 'inspection',
+      'status': 'submitted',
+      'certificateNumber': '777',
+      'vehicle': {'id': 'vehicle', 'plateNumber': '777TEST'},
+    }),
+    200,
+    headers: {'content-type': 'application/json; charset=utf-8'},
+  );
+
+  Future<void> tapCard(WidgetTester t, String plate) async {
+    final card = find.text(plate).first;
+    await t.ensureVisible(card);
+    await t.tap(card);
+    await t.pump();
+  }
+
+  testWidgets('a late detail response cannot replace a newer selected card', (
+    t,
+  ) async {
+    final first = Completer<http.Response>();
+    await open(t, enter: false, pendingDetail: first);
+    await tapCard(t, '777TEST');
+    await tapCard(t, '888TEST');
+    await t.pumpAndSettle();
+    expect(find.text('Инспекция № 888'), findsOneWidget);
+    first.complete(delayedFirstRecord());
+    await t.pumpAndSettle();
+    expect(find.text('Инспекция № 888'), findsOneWidget);
+    expect(find.text('Инспекция № 777'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a stalled quality detail stays in the list and can be retried', (
+    t,
+  ) async {
+    final first = Completer<http.Response>();
+    await open(t, enter: false, pendingDetail: first);
+    await tapCard(t, '777TEST');
+    await t.pump(const Duration(seconds: 26));
+    await t.pumpAndSettle();
+    expect(
+      find.text('Не удалось открыть инспекцию. Повторите попытку.'),
+      findsOneWidget,
+    );
+    expect(find.text('Инспекция № 777'), findsNothing);
+    first.complete(delayedFirstRecord());
+    await t.pumpAndSettle();
+    expect(find.text('Инспекция № 777'), findsNothing);
+    await tapCard(t, '777TEST');
+    await t.pumpAndSettle();
+    expect(find.text('Инспекция № 777'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   for (final status in ['rejected']) {
     testWidgets(
       'inspector can continue $status through the same loading path',
