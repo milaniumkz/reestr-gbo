@@ -139,4 +139,47 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('an unrelated inspection rebuild keeps live composing text', (
+    t,
+  ) async {
+    final store = DelayedRecovery(blockStartup: false);
+    await t.pumpWidget(
+      MaterialApp(
+        home: ErsiDemo(
+          initialScreen: 14,
+          repositories: repositories(),
+          recoveryStore: store,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await start(t);
+    Finder field(String label) => find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == label,
+    );
+    final name = field('ФИО / НАИМЕНОВАНИЕ');
+    final address = field('АДРЕС ВЛАДЕЛЬЦА ТРАНСПОРТА');
+    await t.ensureVisible(name);
+    await t.tap(name);
+    await t.pump();
+    final current = t.widget<TextField>(name).controller!;
+    const composing = TextEditingValue(
+      text: 'Н',
+      selection: TextSelection.collapsed(offset: 1),
+      composing: TextRange(start: 0, end: 1),
+    );
+    // Rebuild the form while the editor has not yet sent committed input.
+    current.value = composing;
+    t.widget<TextField>(address).onChanged?.call('ТЕСТОВЫЙ АДРЕС');
+    await t.pump();
+    expect(current.value, composing);
+
+    await t.enterText(name, 'НОВЫЙ ВЛАДЕЛЕЦ');
+    await t.pump(const Duration(milliseconds: 400));
+    final created = store.drafts.entries.singleWhere((e) => e.key != oldId);
+    expect(created.value.fields['ownerName'], 'НОВЫЙ ВЛАДЕЛЕЦ');
+    expect(store.drafts[oldId]!.fields['ownerName'], 'RECOVERED OWNER');
+    await t.pumpWidget(const SizedBox());
+  });
 }

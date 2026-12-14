@@ -12296,6 +12296,7 @@ class _Input extends StatefulWidget {
 class _InputState extends State<_Input> {
   late final TextEditingController _controller;
   final _focus = FocusNode();
+  bool _inInspection = false;
   VoidCallback? _onCompleted;
 
   @override
@@ -12312,7 +12313,8 @@ class _InputState extends State<_Input> {
     super.didUpdateWidget(oldWidget);
     // Rebuilds caused by location, autosave or another field do not change
     // this field's model. Do not overwrite typing/IME input during that frame.
-    if (widget.value != oldWidget.value && widget.value != _controller.text) {
+    if (widget.value != _controller.text &&
+        (!_inInspection || widget.value != oldWidget.value)) {
       _controller.value = TextEditingValue(
         text: widget.value,
         selection: TextSelection.collapsed(offset: widget.value.length),
@@ -12331,8 +12333,9 @@ class _InputState extends State<_Input> {
   @override
   Widget build(BuildContext context) {
     _onCompleted = InspectionInputScope.completionOf(context);
+    _inInspection = InspectionInputScope.enabledOf(context);
     final inspectionText =
-        InspectionInputScope.enabledOf(context) &&
+        _inInspection &&
         !widget.obscureText &&
         ![
           TextInputType.number,
