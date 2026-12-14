@@ -88,8 +88,12 @@ try{
   await input.click();
   await p.waitForFunction(()=>window.ersiEditingReady&&window.ersiEditingReady===document.activeElement,{},{timeout:5000});
  }finally{await p.evaluate(()=>window.ersiStopEditingProbe());}
- await input.pressSequentially('NEW OFFLINE OWNER',{delay:35});
- assert.equal(await input.inputValue(),'NEW OFFLINE OWNER','visible keyboard input must retain every character');
+ // Flutter may append the hint to aria-label while an empty field is
+ // focused. Keep the active DOM target instead of re-focusing a role locator.
+ const focused=p.locator('input[data-semantics-role="text-field"]:focus');
+ assert.match(await focused.getAttribute('aria-label'),/^ФИО \/ НАИМЕНОВАНИЕ/);
+ await p.keyboard.type('NEW OFFLINE OWNER',{delay:35});
+ assert.equal(await focused.inputValue(),'NEW OFFLINE OWNER','visible keyboard input must retain every character');
  const newId=(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')))).draftId;
  assert.notEqual(newId,first);
  assert.notEqual(newId,active.draftId);
@@ -100,21 +104,21 @@ try{
   },newId);
   try{await until(async()=>{const snap=await local();return snap?.ownerName===expected&&snap.step===15;});}
   catch(error){
-   console.error('NEW_FORM_DIAG',JSON.stringify({visible:await input.inputValue(),active:await p.evaluate(()=>document.activeElement?.tagName),snapshot:await local(),expected,receivedRelease:releaseSeen}));
+   console.error('NEW_FORM_DIAG',JSON.stringify({visible:await focused.inputValue(),active:await p.evaluate(()=>document.activeElement?.tagName),snapshot:await local(),expected,receivedRelease:releaseSeen}));
    throw error;
   }
  }
  await savedText('NEW OFFLINE OWNER');
  assert.equal(rows.has(newId),false,'previous release is still unanswered');
  // Cover a paste/replace event on the active field as well as typed input.
- await input.fill('NEW PASTED OWNER');
- assert.equal(await input.inputValue(),'NEW PASTED OWNER');
+ await focused.fill('NEW PASTED OWNER');
+ assert.equal(await focused.inputValue(),'NEW PASTED OWNER');
  await savedText('NEW PASTED OWNER');
  assert.equal(rows.has(newId),false,'both edits must persist while offline from the server');
  finishRelease();
  await until(()=>rows.get(newId)?.fields.ownerName==='NEW PASTED OWNER');
  assert.equal(rows.get(first).fields.ownerName,'OLD SAVED OWNER');
  assert.equal(submissions,0);
- assert.equal(await input.inputValue(),'NEW PASTED OWNER');
+ assert.equal(await focused.inputValue(),'NEW PASTED OWNER');
  console.log('PASS a stalled old release does not block entry, typed input, paste, or local persistence in the new form');
 }finally{finishRelease();await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
