@@ -2,7 +2,8 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0;
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0,holdPreviousRelease=false,releaseSeen=false,finishRelease;
+const releaseBarrier=new Promise(resolve=>{finishRelease=resolve;});
 async function device(owner){const c=await browser.newContext();await c.addInitScript(owner=>{for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
  await c.route('**/api/v1/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname.replace('/api/v1',''),method=r.method();let value={items:[]},status=200;
  if(path==='/auth/refresh')value={accessToken:'a-'+owner,refreshToken:'r-'+owner,user:{sub:owner,phone:'+77000000000',roles:['inspection_org']}};
@@ -10,7 +11,12 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
  const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
- if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
+ if(leaseAction){
+  if(leaseAction[1]===first&&leaseAction[2]==='release'&&holdPreviousRelease){
+   releaseSeen=true;await releaseBarrier;
+  }
+  value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
+ }
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
   if(method==='PUT'){const body=r.postDataJSON();if((old&&old.userId!==owner)||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);}}
@@ -52,4 +58,27 @@ try{
  await p.getByText('OLD SAVED OWNER',{exact:false}).first().click();await input.waitFor();await input.click();await until(async()=>await input.inputValue()==='OLD SAVED OWNER');
  await p.reload();await ready(p);await input.waitFor();await input.click();await until(async()=>await input.inputValue()==='OLD SAVED OWNER');assert.equal(submissions,0);
  console.log('PASS leaving form opens home; explicit old-draft selection and active reload preserve its data');
-}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+ // Hold only the previous editor's release so the new form must not wait for
+ // the server even when its own checkpoint has to queue behind that release.
+ holdPreviousRelease=true;
+ await p.getByText('ГЛАВНАЯ',{exact:true}).last().click();
+ await until(()=>releaseSeen);
+ await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
+ await input.waitFor({timeout:5000});
+ assert.equal(await input.inputValue(),'');
+ await input.fill('NEW OFFLINE OWNER');
+ const newId=(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')))).draftId;
+ assert.notEqual(newId,first);
+ assert.notEqual(newId,active.draftId);
+ await until(async()=>await p.evaluate(async id=>{
+   const saved=await window.ersiInspectionRecovery.read('inspector-a',id);
+   return saved&&JSON.parse(saved.fields).ownerName==='NEW OFFLINE OWNER';
+ },newId));
+ assert.equal(rows.has(newId),false,'previous release is still unanswered');
+ finishRelease();
+ await until(()=>rows.get(newId)?.fields.ownerName==='NEW OFFLINE OWNER');
+ assert.equal(rows.get(first).fields.ownerName,'OLD SAVED OWNER');
+ assert.equal(submissions,0);
+ assert.equal(await input.inputValue(),'NEW OFFLINE OWNER');
+ console.log('PASS a stalled old release does not block entry, input, or persistence in the new form');
+}finally{finishRelease();await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

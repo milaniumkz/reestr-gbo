@@ -11,12 +11,20 @@ async function installCameras(page, mode = 'normal', initial = ['back', 'usb']) 
     const realEnumerate = devices.enumerateDevices.bind(devices);
     const state = window.cameraTest = {
       mode, ids: initial, streams: [], calls: [], failUsb: false,
-      denied: mode === 'denied', delayed: mode === 'delayed', failEnumerate: false, photos: [], jpegQualities: [],
+      denied: mode === 'denied', delayed: mode === 'delayed', failEnumerate: false, photos: [], jpegEncodes: [], dataUrlEncodes: 0,
     };
-    const encode = HTMLCanvasElement.prototype.toDataURL;
+    const dataUrl = HTMLCanvasElement.prototype.toDataURL;
     HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
-      if (type === 'image/jpeg') state.jpegQualities.push(quality);
-      return encode.call(this, type, quality);
+      if (type === 'image/jpeg') state.dataUrlEncodes++;
+      return dataUrl.call(this, type, quality);
+    };
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function(callback, type, quality) {
+      if (type === 'image/jpeg' && quality <= .96) state.jpegEncodes.push({
+        quality, width: this.width, height: this.height,
+        stopped: state.streams.every(s => s.getTracks().every(t => t.readyState === 'ended')),
+      });
+      return encode.call(this, callback, type, quality);
     };
     window.ImageCapture = mode.startsWith('still') ? class {
       constructor(track) { this.track = track; }
@@ -172,13 +180,18 @@ async function stopped(page) {
   await page.getByRole('button',{name:'СДЕЛАТЬ ФОТО',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#photo')?.naturalWidth>0);
   const still=await page.evaluate(()=>{
-    const img=document.querySelector('#photo'),c=document.createElement('canvas');c.width=c.height=1;c.getContext('2d').drawImage(img,0,0,1,1);
-    return {width:img.naturalWidth,height:img.naturalHeight,pixel:[...c.getContext('2d').getImageData(0,0,1,1).data],photos:window.cameraTest.photos,quality:window.cameraTest.jpegQualities};
+    const img=document.querySelector('#photo'),c=document.createElement('canvas');c.width=c.height=32;
+    const ctx=c.getContext('2d');ctx.drawImage(img,0,0,32,32);
+    const pixels=ctx.getImageData(0,0,32,32).data;
+    let green=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+1]>150&&pixels[i+2]<120)green++;
+    return {width:img.naturalWidth,height:img.naturalHeight,green,photos:window.cameraTest.photos,encodes:window.cameraTest.jpegEncodes,dataUrls:window.cameraTest.dataUrlEncodes};
   });
   assert(still.width>2200,JSON.stringify(still));assert(Math.abs(still.width/still.height-1.6)<.01);
-  assert(still.pixel[1]>150&&still.pixel[2]<120,JSON.stringify(still));
+  // Sample the full field: one centre pixel can hit a black test stripe.
+  assert(still.green>32*32*.8,JSON.stringify(still));
   assert.equal(still.photos[0].id,'usb');assert.equal(still.photos[0].settings.imageWidth,4096);
-  assert.equal(still.quality[0],.96);await stopped(page);await page.close();
+  assert.deepEqual(still.encodes,[{quality:.96,width:still.width,height:still.height,stopped:true}]);
+  assert.equal(still.dataUrls,0,'capture must not materialize full-size base64');await stopped(page);await page.close();
   console.log('PASS native full-resolution still capture, selected USB track, sensor/video crop mapping, JPEG quality and no 2200px cap');
 
   page = await fixture({mode:'still-fails'});await waitReady(page);

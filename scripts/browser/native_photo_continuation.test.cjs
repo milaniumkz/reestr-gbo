@@ -29,7 +29,10 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    else if(type&&method==='GET')return route.fulfill({body:blobs.get(type),contentType:'application/octet-stream'});
    else if(type&&method==='POST'){
     if(type==='primary_cylinder'&&rejectFirstPhoto){rejectFirstPhoto=false;return route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({message:'Synthetic review rejection for pending photo recovery'})})}
-    if(type==='primary_tech'&&photoOutageAttempts++<7)return route.abort('failed');
+    if(type==='primary_tech'&&photoOutageAttempts++<7){
+      if(photoOutageAttempts===1)return route.abort('failed');
+      return route.fulfill({status:photoOutageAttempts%2?503:504,contentType:'text/html',body:'<h1>Synthetic gateway outage</h1>'});
+    }
     const raw=req.postDataBuffer(),boundary=req.headers()['content-type'].match(/boundary=(.*)/)[1],start=raw.indexOf(Buffer.from('filename=')),begin=raw.indexOf(Buffer.from('\r\n\r\n'),start)+4,end=raw.lastIndexOf(Buffer.from('\r\n--'+boundary)),bytes=Buffer.from(raw.subarray(begin,end));
     const version=Number(raw.toString('latin1').match(/name="version"\r\n\r\n(\d+)/)[1]);assert.equal(version,old.version);
     uploads.set(type,(uploads.get(type)||0)+1);blobs.set(type,bytes);

@@ -3,7 +3,6 @@ import '../l10n/kk_catalog.dart';
 import '../camera/document_bounds.dart';
 import 'dart:typed_data';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:html' as html;
 import 'local_file.dart';
 import 'browser_camera_session.dart';
@@ -272,34 +271,47 @@ Future<PickedLocalFile?> captureDocumentPhoto({
           : sourceWidth / frameAspectRatio;
       final outputWidth = sourceWidth.round();
       final outputHeight = sourceHeight.round();
-      canvas = html.CanvasElement(width: outputWidth, height: outputHeight);
-      canvas.context2D.drawImageScaledFromSource(
-        snapshot,
-        (snapshot.width! - sourceWidth) / 2,
-        (snapshot.height! - sourceHeight) / 2,
-        sourceWidth,
-        sourceHeight,
-        0,
-        0,
-        outputWidth,
-        outputHeight,
-      );
-      var bytes = base64Decode(
-        canvas.toDataUrl('image/jpeg', 0.96).split(',').last,
-      );
-      // Keep native pixel dimensions; reduce JPEG compression quality only if
-      // needed to satisfy the existing 12 MiB upload limit.
-      for (final quality in [0.94, 0.92, 0.90]) {
-        if (bytes.length <= 12 * 1024 * 1024) break;
-        bytes = base64Decode(
-          canvas.toDataUrl('image/jpeg', quality).split(',').last,
+      if (preserveFullFrame) {
+        canvas = snapshot;
+      } else {
+        canvas = html.CanvasElement(width: outputWidth, height: outputHeight);
+        canvas.context2D.drawImageScaledFromSource(
+          snapshot,
+          (snapshot.width! - sourceWidth) / 2,
+          (snapshot.height! - sourceHeight) / 2,
+          sourceWidth,
+          sourceHeight,
+          0,
+          0,
+          outputWidth,
+          outputHeight,
         );
+        snapshot.width = 1;
+        snapshot.height = 1;
       }
-      if (bytes.length > 12 * 1024 * 1024) {
+      snapshot = null;
+      // The guide and crop are frozen; stop the video before JPEG encoding.
+      session.pause();
+      const maxBytes = 12 * 1024 * 1024;
+      html.Blob? jpeg;
+      // Keep dimensions and quality thresholds. Test the Blob size before
+      // materializing bytes; avoid the extra base64 strings and decoded copies.
+      for (final quality in [0.96, 0.94, 0.92, 0.90]) {
+        final encoded = await canvas
+            .toBlob('image/jpeg', quality)
+            .timeout(const Duration(seconds: 12));
+        if (result.isCompleted) return;
+        if (encoded.size > 0 && encoded.size <= maxBytes) {
+          jpeg = encoded;
+          break;
+        }
+      }
+      if (jpeg == null) {
         throw StateError(
           'Фото больше 12 МБ. Снимите документ крупнее внутри рамки.',
         );
       }
+      final bytes = await _readCapturedPhoto(jpeg);
       if (!result.isCompleted) {
         result.complete(
           PickedLocalFile(
@@ -460,19 +472,7 @@ Future<PickedLocalFile?> captureDocumentPhoto({
           'Выберите стандартное разрешение камеры: фото до 12 МБ и 40 мегапикселей.',
         );
       }
-      final reader = html.FileReader();
-      final read = reader.onLoadEnd.first;
-      reader.readAsArrayBuffer(file);
-      await read;
-      if (reader.error != null) {
-        throw StateError('Не удалось прочитать фото. Повторите съёмку.');
-      }
-      final raw = reader.result;
-      final bytes = raw is ByteBuffer
-          ? raw.asUint8List()
-          : raw is Uint8List
-          ? raw
-          : Uint8List.fromList((raw as List).cast<int>());
+      final bytes = await _readCapturedPhoto(file);
       if (!result.isCompleted) {
         result.complete(PickedLocalFile(name: file.name, bytes: bytes));
       }
@@ -543,4 +543,17 @@ Future<PickedLocalFile?> captureDocumentPhoto({
     await resizeSub?.cancel();
     overlay.remove();
   }
+}
+
+Future<Uint8List> _readCapturedPhoto(html.Blob blob) async {
+  final reader = html.FileReader();
+  final read = reader.onLoadEnd.first;
+  reader.readAsArrayBuffer(blob);
+  await read.timeout(const Duration(seconds: 12));
+  if (reader.error == null) {
+    final data = reader.result;
+    if (data is ByteBuffer) return data.asUint8List();
+    if (data is Uint8List) return data;
+  }
+  throw StateError('Не удалось прочитать фото. Повторите съёмку.');
 }

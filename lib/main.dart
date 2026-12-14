@@ -607,27 +607,39 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _releaseDraftEditor(String owner, String id) {
+  Future<void> _releaseDraftEditor(
+    String owner,
+    String id, {
+    bool checkpointSaved = false,
+  }) {
     return _draftReleases.putIfAbsent(
       id,
-      () => _finishDraftRelease(owner, id).whenComplete(() {
-        _draftReleases.remove(id);
-      }),
+      () => _finishDraftRelease(owner, id, checkpointSaved: checkpointSaved)
+          .whenComplete(() {
+            _draftReleases.remove(id);
+          }),
     );
   }
 
-  Future<void> _finishDraftRelease(String owner, String id) async {
+  Future<void> _finishDraftRelease(
+    String owner,
+    String id, {
+    required bool checkpointSaved,
+  }) async {
     if (_activeEditingDraftId == id) {
       _activeEditingDraftId = null;
       _draftLeaseTimer?.cancel();
     }
     // Capture/enqueue the final form before unlocking. No late background save
     // may renew a lease after another inspector has opened the same draft.
-    if (_localDraftId == id && _canRecover && !_finishedDraftIds.contains(id)) {
+    if (!checkpointSaved &&
+        _localDraftId == id &&
+        _canRecover &&
+        !_finishedDraftIds.contains(id)) {
       await _persistInspectionRecovery(immediateRemote: true);
     }
     _releasedDraftIds.add(id);
-    _remoteDraftTimer?.cancel();
+    if (_localDraftId == id) _remoteDraftTimer?.cancel();
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
       if (currentUser?.id != owner) return;
       try {
@@ -1150,16 +1162,21 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _lastDraftLocalSaveOk = false;
     try {
       await _recovery.save(owner, snapshot);
-      _lastDraftLocalSaveOk = true;
       if (!mounted || currentUser?.id != owner) return;
-      _remoteDraftTimer?.cancel();
+      if (_localDraftId == id) {
+        _lastDraftLocalSaveOk = true;
+        _remoteDraftTimer?.cancel();
+      }
       if (kIsWeb) {
         _queueDraftSync(owner, snapshot, retry: retryRemote);
       }
       if (screen < 15 || screen > 23) unawaited(_loadSavedDrafts());
     } catch (_) {
       if (kIsWeb) _queueDraftSync(owner, snapshot, retry: retryRemote);
-      if (mounted && !_recoveryWarningShown) {
+      if (mounted &&
+          currentUser?.id == owner &&
+          _localDraftId == id &&
+          !_recoveryWarningShown) {
         _recoveryWarningShown = true;
         setState(
           () => apiState =
@@ -1335,9 +1352,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             fields: snapshot.fields,
             files: snapshot.files,
           );
-          _draftRetryAttempt = 0;
-          _draftRetryTimer?.cancel();
-          if (_localDraftId == id) _draftConflict = false;
+          if (_localDraftId == id) {
+            _draftRetryAttempt = 0;
+            _draftRetryTimer?.cancel();
+            _draftConflict = false;
+          }
           final previousError = _draftSyncErrors.remove(id);
           _draftsWaitingForConnection.remove(id);
           if (_localDraftId == id &&
@@ -4873,9 +4892,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       final editing = _activeEditingDraftId;
       if (editing != null && owner != null) {
-        await _releaseDraftEditor(owner, editing);
+        // The previous editor is already checkpointed above. Queue its release
+        // after its final write, but do not make a different draft wait on it.
+        unawaited(_releaseDraftEditor(owner, editing, checkpointSaved: true));
       }
-      if (!mounted || intent != _inspectionIntent) return;
       _pendingDraftPhotos.clear();
       _localDraftId = newInspectionDraftId();
       _lastDraftStep = 15;
