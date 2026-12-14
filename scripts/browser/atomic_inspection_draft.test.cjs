@@ -6,7 +6,7 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  try { for(const [linked,shared] of [[false,false],[true,false],[true,true]]){
-  const context=await browser.newContext({viewport:{width:430,height:1800}}), rows=new Map(), blobs=new Map();let saves=0, business=null, submitted=0, legacyWrites=0, gps=0;
+  const context=await browser.newContext({viewport:{width:430,height:1800}}), rows=new Map(), blobs=new Map();let saves=0, business=null, businessCreates=0, submitted=0, legacyWrites=0, gps=0;
   const types=['primary_cylinder','primary_vehicle','primary_tech','applicant_application','gas_work_record','cylinder_work_record','gas_inspection_report','cylinder_inspection_report'];
   await context.addInitScript(()=>{for(const[k,v]of Object.entries({accessToken:'test-access',refreshToken:'test-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true,inspectionWorkspaceRole:'inspector:22222222-2222-4222-8222-222222222222:inspector'}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));});
   await context.route('**/api/v1/**',async route=>{
@@ -34,12 +34,23 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
    if(path==='/inspections/draft-save'){
     const b=req.postDataJSON();saves++;assert.equal(b.draftKey,key);assert.equal(b.draftVersion,rows.get(key).version);assert.equal(b.vehicle.vin,'VIN-CORRECTED');assert.equal(b.cylinder.serialNumber,'33324');
     if(linked)assert.equal(b.inspectionId,legacy);
-    business={id:linked?legacy:key,organizationId:org,createdById:shared?'original-inspector':'inspector',status:'draft',certificateNumber:'777',vehicleId:'stable-vehicle',lat:51.1,lng:71.4,address:'Астана, улица Тест 1',vehicle:{id:'stable-vehicle',...b.vehicle,owners:[b.owner],cylinders:[b.cylinder]},photos:[]};
+    if(!business){
+     businessCreates++;
+     business={id:linked?legacy:key,organizationId:org,createdById:shared?'original-inspector':'inspector',status:'draft',certificateNumber:'777',vehicleId:'stable-vehicle',lat:51.1,lng:71.4,address:'Астана, улица Тест 1',vehicle:{id:'stable-vehicle',...b.vehicle,owners:[b.owner],cylinders:[b.cylinder]},photos:[]};
+    }
     if(saves===1)return route.abort('connectionreset');value=business;
    }
    if(path===`/inspections/${legacy}`||path===`/inspections/${key}`)value=business||{id:legacy,vehicleId:'stable-vehicle',certificateNumber:'777',status:'draft',lat:51.1,lng:71.4,address:'Астана, улица Тест 1'};
    if(path.endsWith('/readiness'))value={ready:true,missing:[]};
-   if(path.endsWith('/status')&&method==='PATCH'){const next=req.postDataJSON().status;assert.equal(next,['submitted','quality_approved','approved'][submitted++]);business.status=next;value=business;}
+   if(path.endsWith('/status')&&method==='PATCH'){
+    const next=req.postDataJSON().status;
+    assert.equal(next,['submitted','quality_approved','approved'][submitted++]);
+    business.status=next;
+    if(next==='approved')business.certificate={number:'777',issuedAt:'2026-12-14T07:00:00.000Z'};
+    // Each state transition is applied before losing its response. The client
+    // must verify by reading the same record, not issue another status write.
+    return route.abort('connectionreset');
+   }
    if(path.endsWith('/quality-review/claim')){business.qualityReviewerId='inspector';business.qualityDocumentUploadedAt=new Date().toISOString();business.photos=[{id:'certificate-scan',type:'certificate_document'}];value=business;}
    await route.fulfill({status,json:value});
   });
@@ -53,23 +64,25 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
   await page.evaluate(async arg=>window.ersiInspectionRecovery.save('inspector',JSON.stringify(arg.fields),arg.types.map(type=>({type,bytes:new Uint8Array(arg.bytes),version:1}))),{fields,types,bytes:[...original]});
   await page.goto(origin+'/');await page.locator('flt-semantics-placeholder').waitFor({state:'attached',timeout:60000});await page.locator('flt-semantics-placeholder').evaluate(e=>e.click());
   async function finish(){await page.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).click();await page.getByText('Отправить в отдел качества',{exact:true}).click();}
-  await finish();await page.getByText('ЗАВЕРШИТЬ ЗАПОЛНЕНИЕ',{exact:true}).waitFor();
-  for(let n=0;n<150&&saves<1;n++)await page.waitForTimeout(100);assert.equal(saves,1);
-  await page.waitForTimeout(300);await finish();
-  await page.getByText('МОИ ИНСПЕКЦИИ',{exact:true}).first().waitFor({timeout:30000});
-  assert.equal(saves,2);assert.equal(submitted,1);assert.equal(legacyWrites,0);assert.equal(business.id,linked?legacy:key);assert.equal(gps,0);
+  await finish();
+  // The current editor resumes its own pending submission on reconnect.
+  // A second click would be a different workflow and can race with success.
+  await page.getByText(/^Инспекция отправлена в отдел качества$/i).first().waitFor({timeout:55000});
+  assert.equal(saves,2);assert.equal(businessCreates,1);assert.equal(submitted,1);assert.equal(legacyWrites,0);assert.equal(business.id,linked?legacy:key);assert.equal(gps,0);
   for(const type of types)assert.deepEqual(blobs.get(type),original);
   console.log(`PASS ${linked?'existing':'new'} draft: lost save response, retry, exact files, same identity, one quality submission, no vehicle creation calls`);
   if(shared){assert.equal(business.createdById,'original-inspector');console.log('PASS a colleague resumes the original author draft, preserves all eight original files and submits the same business record after a lost response');await context.close();continue;}
   async function choose(label){await page.getByRole('button',{name:/^Режим работы/}).click();await page.getByRole('menuitem',{name:label,exact:true}).click();}
   async function statusIs(wanted){for(let n=0;n<150&&business.status!==wanted;n++)await page.waitForTimeout(100);assert.equal(business.status,wanted);}
-  await choose('ОТДЕЛ КАЧЕСТВА');await page.getByText('ДОСТУПНЫ ДЛЯ ПРОВЕРКИ',{exact:true}).waitFor();
+  await page.getByText('ГЛАВНАЯ',{exact:true}).last().click();await choose('ОТДЕЛ КАЧЕСТВА');await page.getByText('ДОСТУПНЫ ДЛЯ ПРОВЕРКИ',{exact:true}).waitFor();
   await page.getByRole('button',{name:/^СВИДЕТЕЛЬСТВО 777/}).first().click();
   await page.getByRole('checkbox',{name:/ПОДТВЕРЖДАЮ/}).click();await page.waitForFunction(()=>document.querySelector('[role=checkbox]')?.getAttribute('aria-checked')==='true');
-  await page.getByRole('button',{name:'ПЕРЕДАТЬ РУКОВОДИТЕЛЮ НА УТВЕРЖДЕНИЕ',exact:true}).click();await statusIs('quality_approved');
+  const quality=page.getByRole('button',{name:'ПЕРЕДАТЬ РУКОВОДИТЕЛЮ НА УТВЕРЖДЕНИЕ',exact:true});
+  await quality.click();await statusIs('quality_approved');await quality.waitFor({state:'detached'});
   await page.getByText('ГЛАВНАЯ',{exact:true}).last().click();await choose('РУКОВОДИТЕЛЬ');
   await page.getByText('ОЖИДАЮТ УТВЕРЖДЕНИЯ РУКОВОДИТЕЛЯ',{exact:true}).waitFor();await page.getByRole('button',{name:/^СВИДЕТЕЛЬСТВО 777/}).first().click();
-  await page.getByRole('button',{name:'УТВЕРДИТЬ И ОТПРАВИТЬ В РЕЕСТР',exact:true}).click();await statusIs('approved');
+  const approve=page.getByRole('button',{name:'УТВЕРДИТЬ И ОТПРАВИТЬ В РЕЕСТР',exact:true});
+  await approve.click();await statusIs('approved');await approve.waitFor({state:'detached'});
   await page.getByText('ГЛАВНАЯ',{exact:true}).last().click();await choose('ИНСПЕКТОР');await page.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
   const blank=page.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true});await blank.waitFor();assert.equal(await blank.inputValue(),'');await page.waitForFunction(async()=>{const m=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1'));return m&&!!await window.ersiInspectionRecovery.read('inspector',m.draftId)});const fresh=await page.evaluate(async()=>{const m=JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1'));return {id:m.draftId,...JSON.parse((await window.ersiInspectionRecovery.read('inspector',m.draftId)).fields)}});assert.notEqual(fresh.id,key);assert.equal(fresh.ownerName,'');assert.equal(fresh.draftInspectionId,null);assert.equal(submitted,3);
   console.log('PASS the same three-role account creates, confirms quality, approves into registry, then starts a fresh inspection');
