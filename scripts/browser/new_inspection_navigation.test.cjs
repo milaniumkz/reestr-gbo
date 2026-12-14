@@ -68,23 +68,28 @@ try{
  assert.equal(await input.inputValue(),'');
  // Match the mobile flow: tap the field to activate Flutter's text bridge,
  // then type via the browser keyboard rather than changing an inactive input.
+ // Playwright is using Flutter's accessibility INPUT. A DOM focus event
+ // precedes the asynchronous TextInput activation of that proxy. Wait for
+ // the engine to apply its initial editing value to the focused proxy before
+ // sending keys, equivalent to waiting for the keyboard to be ready.
  await p.evaluate(()=>{
-  window.newFormInputEvents=[];
-  for(const kind of ['focusin','keydown','beforeinput','input']){
-   document.addEventListener(kind,event=>{
-    if(window.newFormInputEvents.length>=16)return;
-    const node=event.composedPath()[0];
-    window.newFormInputEvents.push([kind,node?.tagName,event.key??event.inputType??null,node?.value?.length??null]);
-   },true);
-  }
+  const proto=HTMLInputElement.prototype,original=Object.getOwnPropertyDescriptor(proto,'value');
+  window.ersiEditingReady=null;
+  window.ersiStopEditingProbe=()=>{
+   Object.defineProperty(proto,'value',original);
+   delete window.ersiEditingReady;delete window.ersiStopEditingProbe;
+  };
+  Object.defineProperty(proto,'value',{...original,set(v){
+   original.set.call(this,v);
+   if(this===document.activeElement&&this.getAttribute('data-semantics-role')==='text-field')window.ersiEditingReady=this;
+  }});
  });
- await input.click();
+ try{
+  await input.click();
+  await p.waitForFunction(()=>window.ersiEditingReady&&window.ersiEditingReady===document.activeElement,{},{timeout:5000});
+ }finally{await p.evaluate(()=>window.ersiStopEditingProbe());}
  await input.pressSequentially('NEW OFFLINE OWNER',{delay:35});
- const visibleAfterTyping=await input.inputValue();
- if(visibleAfterTyping!=='NEW OFFLINE OWNER'){
-  console.error('NEW_FORM_INPUT_DIAG',await p.evaluate(()=>JSON.stringify(window.newFormInputEvents)));
- }
- assert.equal(visibleAfterTyping,'NEW OFFLINE OWNER','visible keyboard input must retain every character');
+ assert.equal(await input.inputValue(),'NEW OFFLINE OWNER','visible keyboard input must retain every character');
  const newId=(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('ersi.active-inspection.v1')))).draftId;
  assert.notEqual(newId,first);
  assert.notEqual(newId,active.draftId);
