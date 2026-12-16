@@ -1,0 +1,114 @@
+name: Verify archived copies and free approved disk space
+on:
+  push:
+    branches: [ops/verified-archive-cleanup-dec16]
+    paths: ['.github/workflows/verified-archive-cleanup-dec16.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'milaniumkz/reestr-gbo' && github.actor == 'milaniumkz'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 22
+    steps:
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Require fresh offline receipt and verify exact members on server
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          OFFLINE_RECEIPT: ${{ secrets.ERSI_VERIFIED_DEC16_RECEIPT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "${OFFLINE_RECEIPT:?}" && test -n "${KNOWN_HOSTS:?}"
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          printf '%s\n' "$KNOWN_HOSTS" > "$tmp"
+          [[ "${DEPLOY_USER:-root}" =~ ^[a-z_][a-z0-9_]*$ ]]
+          getent ahostsv4 "$DEPLOY_HOST" | awk '{print $1}' | sort -u | grep -Fxq '89.207.255.42'
+          {
+            printf '%s\n' 'import json'
+            python3 -c 'import os; print("receipt=json.loads("+repr(os.environ["OFFLINE_RECEIPT"])+")")'
+            cat <<'GUARD'
+          import hashlib, json, os, re, stat, sys, fcntl
+          ROOT='/opt/reestr/backups'
+          LOCK='/run/lock/reestr-backup.lock'
+          members=('manifest.json','postgres.dump','storage.tar.gz')
+          def meta(st):
+              return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_nlink)
+          def run(receipt,root_path=ROOT,lock_path=LOCK,apply=False):
+              if type(receipt) is not dict or len(receipt)!=2: raise ValueError()
+              expect=0
+              for scope,files in receipt.items():
+                  if not re.fullmatch(r'20261129T[0-9]{6}Z',scope) or set(files)!=set(members): raise ValueError()
+                  for proof in files.values():
+                      if type(proof.get('bytes')) is not int or proof['bytes']<1 or not re.fullmatch(r'[0-9a-f]{64}',proof.get('sha256','')): raise ValueError()
+                      expect+=proof['bytes']
+              if expect != 43733487497: raise ValueError()
+              rr=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+              dr=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+              lock=os.open(lock_path,rr)
+              try:
+                  if not stat.S_ISREG(os.fstat(lock).st_mode): raise ValueError()
+                  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                  root=os.open(root_path,dr)
+                  fds={}
+                  files={}
+                  try:
+                      before=os.fstatvfs(root)
+                      for snap, proofs in sorted(receipt.items()):
+                          fd=os.open(snap,dr,dir_fd=root)
+                          fds[snap]=fd
+                          if os.fstat(root).st_dev!=os.fstat(fd).st_dev or set(os.listdir(fd))!=set(members): raise ValueError()
+                          for n in members:
+                              binfd=os.open(n,rr,dir_fd=fd)
+                              with os.fdopen(binfd,'rb') as f:
+                                  st=os.fstat(f.fileno())
+                                  proof=proofs[n]
+                                  if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size!=proof['bytes'] or st.st_dev!=os.fstat(root).st_dev: raise ValueError()
+                                  h=hashlib.sha256()
+                                  for b in iter(lambda:f.read(8*1024*1024),b''):h.update(b)
+                                  if h.hexdigest()!=proof['sha256'] or meta(os.fstat(f.fileno()))!=meta(st): raise ValueError()
+                                  if n=='manifest.json':
+                                      f.seek(0)
+                                      m=json.loads(f.read(16384))
+                                      if m.get('createdAt')!=snap or m.get('scope','full')!='full' or m.get('appDir')!='/opt/reestr/app' or m.get('database')!='postgres': raise ValueError()
+                                  files[(snap,n)]=meta(st)
+                      def recheck(snap):
+                          fd=fds[snap]
+                          if os.stat(snap,dir_fd=root,follow_symlinks=False).st_ino!=os.fstat(fd).st_ino or set(os.listdir(fd))!=set(members):raise ValueError()
+                          for n in members:
+                              if meta(os.stat(n,dir_fd=fd,follow_symlinks=False))!=files[(snap,n)]:raise ValueError()
+                      for snap in fds:recheck(snap)
+                      removed=0
+                      if apply:
+                          for snap,fd in fds.items():
+                              recheck(snap)
+                              for n in ('storage.tar.gz','postgres.dump','manifest.json'):
+                                  if meta(os.stat(n,dir_fd=fd,follow_symlinks=False))!=files[(snap,n)]:raise ValueError()
+                                  os.unlink(n,dir_fd=fd)
+                              os.fsync(fd)
+                              os.rmdir(snap,dir_fd=root)
+                              removed+=1
+                          os.fsync(root)
+                      after=os.fstatvfs(root)
+                      return dict(checked_sets=len(fds),removed_sets=removed,verified_bytes=expect,free_before=before.f_bavail*before.f_frsize,free_after=after.f_bavail*after.f_frsize)
+                  finally:
+                      for fd in fds.values():os.close(fd)
+                      os.close(root)
+              finally:os.close(lock)
+          try:
+              print(json.dumps(run(receipt,apply=True),sort_keys=True))
+          except (OSError, ValueError, TypeError, KeyError, AttributeError):
+              print("ERSI_SAFE_CLEANUP_BLOCK: source mismatch, lock busy, or read error",file=sys.stderr)
+              sys.exit(1)
+          GUARD
+          } | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp" -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" 'nice -n 12 /usr/bin/python3 -I -'
