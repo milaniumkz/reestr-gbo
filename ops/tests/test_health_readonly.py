@@ -12,7 +12,7 @@ MODULE=Path(__file__).resolve().parents[1]/'health-readonly.py'
 spec=importlib.util.spec_from_file_location('health_readonly',MODULE)
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
 NOW=dt.datetime(2026,12,16,5,0,tzinfo=dt.timezone.utc)
-CANARY='SECRET_TOKEN_CANARY_+77003985429_document_11292_3777abcd-dead-beef'
+CANARY='SECRET_TOKEN_CANARY_+70000000000_document_SYNTHETIC_00000000-0000-4000-8000-000000000000'
 
 class HealthTests(unittest.TestCase):
     def observer(self):
