@@ -40,6 +40,7 @@ jobs:
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          log-public-key: false
       - name: Read fixed sources via stdin; no remote files or mutations
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -66,6 +67,11 @@ jobs:
           import json,os
           from pathlib import Path
           rows=[json.loads(line) for line in (Path(os.environ['RUNNER_TEMP'])/'health-report.ndjson').read_text().splitlines()]
+          # Only already-validated fixed aggregates become notices; no raw logs.
+          for r in rows:
+              if r['code'] in {'BYTES_ALLOCATED','BYTES_TOTAL','BYTES_AVAILABLE','DISK_FULL','DISK_LOW','SERVICE_INACTIVE'}:
+                  severity='error' if r['code'] in {'DISK_FULL','SERVICE_INACTIVE'} else 'notice'
+                  print('::'+severity+'::'+json.dumps(r,separators=(',',':')))
           failed=any(r['count'] and r['code'] in {'DISK_FULL','SERVICE_INACTIVE','COLLECTOR_FAILED'} for r in rows)
           raise SystemExit(1 if failed else 0)
           PY

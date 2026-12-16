@@ -40,7 +40,7 @@ class HealthTests(unittest.TestCase):
         self.assertTrue(any(x['code']=='HTTP_409' and x['component']=='drafts' for x in result))
 
     def test_role_routing_and_photos_and_inspections(self):
-        for route,component in [('/api/v1/inspections/id/submit','role_routing'),('/api/v1/inspections/id/approve','role_routing'),('/api/v1/inspections/id/photos','photos'),('/api/v1/inspections','inspections')]:
+        for route,component in [('/api/v1/inspections/id/submit','role_routing'),('/api/v1/inspections/id/approve','role_routing'),('/api/v1/inspections/id/status','role_routing'),('/api/v1/inspections/id/quality-review/claim','role_routing'),('/api/v1/inspections/id/review-data','role_routing'),('/api/v1/inspection-drafts/id/files/primary_tech','photos'),('/api/v1/inspections/id/photos','photos'),('/api/v1/inspections','inspections')]:
             with self.subTest(component=component):
                 event=h.classify('"POST '+route+' HTTP/1.1" 503 0','nginx')
                 self.assertEqual(event,('HTTP_503',component))
@@ -75,7 +75,7 @@ class HealthTests(unittest.TestCase):
             with self.assertRaises(ValueError):h.validate_report(json.dumps(item))
 
     def test_partial_report_rejected(self):
-        with self.assertRaises(ValueError):h.validate_report(json.dumps(h.row('BYTES_AVAILABLE','root_disk',0,NOW)))
+        with self.assertRaises(ValueError):h.validate_report(json.dumps(h.row('BYTES_AVAILABLE','disk',0,NOW)))
 
     def test_corrupt_json_never_echoes_input(self):
         with self.assertRaisesRegex(ValueError,'^Invalid report$'):h.validate_report(CANARY)
@@ -109,6 +109,27 @@ class HealthTests(unittest.TestCase):
         with patch.object(h.subprocess,'run',side_effect=OSError(CANARY)):
             self.assertIsNone(o.command(['systemctl','show','reestr-backend'],'backend'))
         self.report(o,out)
+
+    def test_timezone_boundary(self):
+        self.assertEqual(h.event_time('[15/Dec/2026:10:00:00 +0500]'),NOW-dt.timedelta(hours=24))
+
+    def test_generic_error_does_not_export_message(self):
+        o,out=self.observer();o.scan('2026-12-16T04:00:00Z ERROR '+CANARY,'backend')
+        result=self.report(o,out);self.assertTrue(any(r['code']=='LOG_ERROR' for r in result))
+
+    def test_oversized_line_never_becomes_an_event(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/'large.log';target.write_text('2026-12-16T04:00:00Z DRAFT_IN_USE '+CANARY*1000+'\n')
+            o,out=self.observer();o.file('backend',str(target));result=self.report(o,out)
+            self.assertTrue(any(r['code']=='SOURCE_LIMIT' for r in result))
+            self.assertFalse(any(r['code']=='DRAFT_IN_USE' for r in result))
+
+    def test_workflow_has_no_remote_staging_or_hostkey_bypass(self):
+        workflow=(MODULE.parents[1]/'.github/workflows/health-readonly.yml').read_text()
+        self.assertIn('StrictHostKeyChecking=yes',workflow)
+        self.assertIn("'python3 -I -B -u -' < ops/health-readonly.py",workflow)
+        for forbidden in ('scp ', 'rsync ', 'ssh-keyscan', 'StrictHostKeyChecking=no', 'secrets: inherit'):
+            self.assertNotIn(forbidden,workflow)
 
     def test_fixed_paths_no_db_or_env_or_media_reads(self):
         paths=[p for _,p in h.VOLUME_PATHS]+[p for _,p in h.LOGS]

@@ -16,7 +16,7 @@ UTC = dt.timezone.utc
 MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_LINE = 65536
-COMPONENTS = frozenset('collector root_disk ram backup_storage inspection_storage release_storage log_storage docker_storage containerd_storage test_storage backend admin technical nginx postgres redis identity_engine photo_engine inspections drafts photos role_routing'.split())
+COMPONENTS = frozenset('collector disk ram backup_storage inspection_storage release_storage log_storage docker_storage containerd_storage test_storage backend admin technical nginx postgres redis identity_engine photo_engine inspections drafts photos role_routing'.split())
 CODES = frozenset(('BYTES_ALLOCATED BYTES_TOTAL BYTES_FREE BYTES_AVAILABLE DISK_FULL DISK_LOW SERVICE_ACTIVE SERVICE_INACTIVE SERVICE_RESTARTS SOURCE_FOUND SOURCE_MISSING SOURCE_READ_FAILED SOURCE_TIMEOUT SOURCE_LIMIT SOURCE_LINES_SCANNED SOURCE_TIMED_RECORDS SOURCE_UNTIMED_RECORDS SOURCE_WINDOW_RECORDS UNCLASSIFIED_RECORDS LOG_ERROR LOG_WARNING HTTP_SUCCESS HTTP_REDIRECT HTTP_OTHER_4XX HTTP_OTHER_5XX COLLECTOR_FAILED COLLECTION_COMPLETE SSH_FAILED DRAFT_IN_USE DRAFT_LEASE_REQUIRED DRAFT_DELIVERED DRAFT_VERSION_CONFLICT PHOTO_READ_FAILED PHOTO_SAVE_FAILED CERTIFICATE_NUMBER_CONFLICT ROLE_ACCESS_DENIED ENOSPC ENOMEM').split()) | frozenset('HTTP_' + str(n) for n in (400,401,403,404,408,409,413,415,422,429,499,500,502,503,504))
 VOLUME_PATHS = (('backup_storage','/opt/reestr/backups'),('inspection_storage','/opt/reestr/storage'),('release_storage','/opt/reestr/releases'),('log_storage','/var/log'),('docker_storage','/var/lib/docker'),('containerd_storage','/var/lib/containerd'),('test_storage','/opt/reestr-test'))
 UNITS = (('backend','reestr-backend'),('admin','reestr-admin'),('technical','reestr-tech'),('nginx','nginx'),('postgres','postgresql'),('redis','redis-server'))
@@ -91,9 +91,9 @@ def classify(line, source):
     http=HTTP.search(line)
     if http:
         route=http[1].split('?',1)[0]
-        if re.search(r'/inspection-drafts(?:/|$)',route): component='drafts'
-        elif re.search(r'/inspections/[^/]+/(?:submit|approve|reject|quality(?:/|$))|/quality(?:/|$)',route): component='role_routing'
-        elif re.search(r'/(?:photos|photo-moderation)(?:/|$)|/files/',route): component='photos'
+        if re.search(r'/(?:photos|photo-moderation)(?:/|$)|/files/',route): component='photos'
+        elif re.search(r'/inspection-drafts(?:/|$)',route): component='drafts'
+        elif re.search(r'/inspections/[^/]+/(?:submit|approve|reject|status|review-data|admin-data|quality-review(?:/|$)|quality(?:/|$))|/quality(?:/|$)',route): component='role_routing'
         elif re.search(r'/inspections(?:/|$)',route): component='inspections'
         else: return None
         status=int(http[2]); code='HTTP_'+str(status)
@@ -155,10 +155,10 @@ class Observer:
         # Sizes first. Fixed paths; du never follows directory symlinks or crosses mounts.
         disk=os.statvfs('/')
         total=disk.f_blocks*disk.f_frsize;available=disk.f_bavail*disk.f_frsize
-        self.point('BYTES_TOTAL','root_disk',total)
-        self.point('BYTES_AVAILABLE','root_disk',available)
-        if available==0: self.point('DISK_FULL','root_disk',1)
-        elif available < 2*1024**3: self.point('DISK_LOW','root_disk',1)
+        self.point('BYTES_TOTAL','disk',total)
+        self.point('BYTES_AVAILABLE','disk',available)
+        if available==0: self.point('DISK_FULL','disk',1)
+        elif available < 2*1024**3: self.point('DISK_LOW','disk',1)
         for component,path in VOLUME_PATHS:
             if not os.path.exists(path): self.point('SOURCE_MISSING',component,1);continue
             raw=self.command(['du','-x','-s','-B1','--',path],component,25)

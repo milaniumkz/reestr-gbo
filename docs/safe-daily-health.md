@@ -25,7 +25,7 @@ Second: fixed service/container running state and systemd NRestarts (lifetime,
 
 Every output row contains exactly `code`, `component`, `time`, `count`. Codes and
 components are allowlisted constants, not strings from a log. Log times are
-bucketed to UTC hours; resource and coverage rows use the observation time.
+bucketed to UTC hours; resource rows use the observation time; coverage counters use its UTC hour.
 `BYTES_*` counts are bytes, service states use count=1, log counts count observed
 records. The complete report is validated again on the runner before display or
 artifact upload. SSH stderr and rejected output are never displayed/uploaded.
@@ -64,3 +64,8 @@ reviewed observer is merged into the default branch, its schedule runs daily at
 02:30 UTC (07:30 Kazakhstan UTC+5), subject to GitHub scheduling delays. It can
 also be dispatched manually with no operation/path/SQL/command inputs. A branch
 schedule alone does not run automatically; do not claim otherwise.
+
+Checked API routing includes `/inspections/:id/status`, `quality-review/claim`,
+`quality-review/release`, `review-data` and `admin-data`. Draft file endpoints
+are counted under photos before matching the broader draft prefix. The disk
+component is `disk` to avoid GitHub secret masking of the SSH login substring.
