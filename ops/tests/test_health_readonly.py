@@ -45,6 +45,14 @@ class HealthTests(unittest.TestCase):
                 event=h.classify('"POST '+route+' HTTP/1.1" 503 0','nginx')
                 self.assertEqual(event,('HTTP_503',component))
 
+    def test_http_cache_and_redirect_are_distinct(self):
+        o,out=self.observer()
+        for status in (101,200,300,301,302,303,304,305,307,308):
+            o.scan(f'[16/Dec/2026:04:00:00 +0000] "GET /api/v1/inspections/{CANARY}?token={CANARY} HTTP/1.1" {status} 0','nginx')
+        result=self.report(o,out)
+        codes={x['code']:x['count'] for x in result if x['component']=='inspections'}
+        self.assertEqual(codes,{'HTTP_SUCCESS':1,'HTTP_REDIRECT':5,'HTTP_NOT_MODIFIED':1,'HTTP_OTHER_3XX':2})
+
     def test_payment_events_excluded(self):
         o,out=self.observer()
         for text in ['2026-12-16T04:00:00Z payment ERROR DRAFT_IN_USE '+CANARY,'2026-12-16T04:00:00Z invoice No space left on device','[16/Dec/2026:04:00:00 +0000] "POST /api/v1/inspections/id/payments HTTP/1.1" 500 0']:
