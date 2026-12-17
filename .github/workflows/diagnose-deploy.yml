@@ -1,15 +1,53 @@
-name: Read-only deployment diagnostics
+name: ERSI one-time historical read-only diagnostic
 on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: safe-health-readonly
+  cancel-in-progress: false
 jobs:
-  # Existing manual entrypoint permits validation on an isolated branch before
-  # the new reusable workflow is approved for the default branch. Never deploys.
-  safe-health:
-    uses: ./.github/workflows/health-readonly.yml
-    secrets:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+  report:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate bounded collector on synthetic data
+        run: |
+          cd ops/historical
+          python3 -B -m unittest test_historical
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          log-public-key: false
+      - name: Read fixed window in the server process
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/historical-private"
+          mkdir -p "$private"
+          trap 'rm -rf "$private"' EXIT
+          printf '%s\n' "$KNOWN_HOSTS" > "$private/known_hosts"
+          if ! timeout 150s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$private/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${DEPLOY_USER:-root}@${DEPLOY_HOST}" 'python3 -I -B -u -' < ops/historical/historical_observer.py > "$private/aggregates" 2> "$private/private-stderr"; then
+            echo 'Read-only collection failed. No source output published.' >&2
+            exit 1
+          fi
+          if ! python3 -B ops/historical/historical_observer.py --validate-historical < "$private/aggregates" > "$private/validated" 2> "$private/private-validate"; then
+            echo 'Aggregate validation failed. No source output published.' >&2
+            exit 1
+          fi
+          openssl cms -encrypt -binary -aes-256-cbc -in "$private/validated" -outform DER -out "$RUNNER_TEMP/ersi-historical.cms" ops/historical/recipient.pem
+          echo 'Validated aggregate report encrypted for private retrieval.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ersi-historical-encrypted
+          path: ${{ runner.temp }}/ersi-historical.cms
+          if-no-files-found: error
+          retention-days: 1
