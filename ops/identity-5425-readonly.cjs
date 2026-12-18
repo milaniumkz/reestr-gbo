@@ -1,7 +1,7 @@
 'use strict';
 // Narrow owner-requested diagnostic: one supplied phone, read-only transaction,
 // no photos, videos, biometric templates, IDs or free-text output.
-const CODES=new Set(['ACCOUNT_FOUND','ACCOUNT_NOT_FOUND','ACCOUNT_AMBIGUOUS','USER_BLOCKED','PASSWORD_CHANGE_REQUIRED','REFERENCE_PRESENT','REFERENCE_ABSENT','NO_RECENT_ATTEMPTS','HISTORY_LIMIT','STATUS_READY','STATUS_PROCESSING','STATUS_REJECTED','STATUS_VERIFIED','STATUS_FAILED','STATUS_EXPIRED','STATUS_OTHER','FACE_MISMATCH','FACE_MATCH_UNCERTAIN','FACE_MISSING','MULTIPLE_FACES','VIDEO_UNREADABLE','ENGINE_UNAVAILABLE','REFERENCE_UNAVAILABLE','VIDEO_REUSED','CHALLENGE_EXPIRED','REFERENCE_RESET','BLUR','LIVENESS_UNCERTAIN','NEUTRAL_POSE_REQUIRED','RETURN_TO_CENTER_REQUIRED','MOTION_REQUIRED','OTHER_REJECTION','QUERY_COMPLETE','QUERY_FAILED']);
+const CODES=new Set(['ACCOUNT_FOUND','ACCOUNT_NOT_FOUND','ACCOUNT_AMBIGUOUS','USER_BLOCKED','PASSWORD_CHANGE_REQUIRED','REFERENCE_PRESENT','REFERENCE_ABSENT','NO_RECENT_ATTEMPTS','HISTORY_LIMIT','STATUS_READY','STATUS_PROCESSING','STATUS_REJECTED','STATUS_VERIFIED','STATUS_FAILED','STATUS_EXPIRED','STATUS_OTHER','FACE_MISMATCH','FACE_MATCH_UNCERTAIN','FACE_MISSING','MULTIPLE_FACES','VIDEO_UNREADABLE','ENGINE_UNAVAILABLE','REFERENCE_UNAVAILABLE','VIDEO_REUSED','CHALLENGE_EXPIRED','REFERENCE_RESET','BLUR','LIVENESS_UNCERTAIN','NEUTRAL_POSE_REQUIRED','RETURN_TO_CENTER_REQUIRED','MOTION_REQUIRED','OTHER_REJECTION','BROWSER_IOS_SAFARI','BROWSER_IOS_CHROME','BROWSER_IOS_OTHER','BROWSER_ANDROID_CHROME','BROWSER_ANDROID_SAMSUNG','BROWSER_ANDROID_OTHER','BROWSER_OTHER','QUERY_COMPLETE','QUERY_FAILED']);
 const PATTERNS=[
  ['FACE_MISMATCH',/лицо не совпадает с эталоном/i],
  ['FACE_MATCH_UNCERTAIN',/недостаточно уверенное совпадение/i],
@@ -56,13 +56,16 @@ async function run(){
    if(user.mustChangePassword)rows.push(event('PASSWORD_CHANGE_REQUIRED',now));
    const profile=await tx.inspectorIdentityProfile.findUnique({where:{userId:user.id},select:{enrolledAt:true}});
    rows.push(event(profile?'REFERENCE_PRESENT':'REFERENCE_ABSENT',profile?.enrolledAt||now));
-   const attempts=await tx.inspectorIdentityChallenge.findMany({where:{userId:user.id,createdAt:{gte:new Date(now.getTime()-7*86400000)}},select:{status:true,reason:true,createdAt:true,completedAt:true},orderBy:{createdAt:'desc'},take:50});
+   const attempts=await tx.inspectorIdentityChallenge.findMany({where:{userId:user.id,createdAt:{gte:new Date(now.getTime()-7*86400000)}},select:{status:true,reason:true,createdAt:true,completedAt:true,sessionId:true},orderBy:{createdAt:'desc'},take:50});
    if(!attempts.length)rows.push(event('NO_RECENT_ATTEMPTS',now));
    if(attempts.length===50)rows.push(event('HISTORY_LIMIT',now));
+   const browsers=new Map();
    for(const attempt of attempts){
     const time=attempt.completedAt||attempt.createdAt;
     const status='STATUS_'+attempt.status;
     rows.push(event(CODES.has(status)?status:'STATUS_OTHER',time));
+    if(!browsers.has(attempt.sessionId)){const e=await tx.technicalEvent.findFirst({where:{actorId:user.id,sessionId:attempt.sessionId,device:{not:null}},orderBy:{createdAt:'desc'},select:{device:true}});const ua=e?.device||'';let code='BROWSER_OTHER';if(/iphone|ipad|ipod/i.test(ua))code=/CriOS/i.test(ua)?'BROWSER_IOS_CHROME':/Safari/i.test(ua)?'BROWSER_IOS_SAFARI':'BROWSER_IOS_OTHER';else if(/Android/i.test(ua))code=/SamsungBrowser/i.test(ua)?'BROWSER_ANDROID_SAMSUNG':/Chrome|Chromium|EdgA/i.test(ua)?'BROWSER_ANDROID_CHROME':'BROWSER_ANDROID_OTHER';browsers.set(attempt.sessionId,code);}
+    rows.push(event(browsers.get(attempt.sessionId),time));
     for(const code of classify(attempt.reason))rows.push(event(code,time));
    }
    return rows;
