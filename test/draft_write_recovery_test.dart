@@ -51,6 +51,106 @@ void main() {
       expect(result['version'], 2);
     },
   );
+  test(
+    'recovers a lost partial checkpoint before accepting the pending photo',
+    () async {
+      final versions = <int>[];
+      final partial = {
+        ...fields,
+        'screen': 15,
+        'ownerName': '',
+        'vehicleVin': '',
+      };
+      final result = await recoverDraftWrite(
+        write: (v) async {
+          versions.add(v);
+          if (v != 2) throw conflict;
+          return row(version: 3);
+        },
+        read: () async => row(data: partial),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 0,
+        fields: fields,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      );
+      expect(versions, [0, 2]);
+      expect(result['fields'], fields);
+    },
+  );
+  test(
+    'rebases disjoint server changes already present in the local form',
+    () async {
+      final versions = <int>[];
+      final base = {...fields, 'ownerName': 'OLD OWNER', 'vehicleVin': ''};
+      final remote = {...base, 'vehicleVin': 'VIN'};
+      await recoverDraftWrite(
+        write: (v) async {
+          versions.add(v);
+          if (v == 1) throw conflict;
+          return row(version: 3);
+        },
+        read: () async => row(data: remote),
+        knownFields: base,
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      );
+      expect(versions, [1, 2]);
+    },
+  );
+  test(
+    'does not restore a field cleared on the server after acknowledgement',
+    () async {
+      var writes = 0;
+      await expectLater(
+        recoverDraftWrite(
+          write: (v) async {
+            writes++;
+            throw conflict;
+          },
+          read: () async => row(data: {...fields, 'ownerName': ''}),
+          knownFields: fields,
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: fields,
+          photoChecksums: {},
+          knownPhotoChecksums: {},
+        ),
+        throwsA(isA<ApiException>()),
+      );
+      expect(writes, 1);
+    },
+  );
+  test('does not replace an unknown explicit boolean value', () async {
+    var writes = 0;
+    await expectLater(
+      recoverDraftWrite(
+        write: (v) async {
+          writes++;
+          throw conflict;
+        },
+        read: () async => row(data: {...fields, 'usesTwoCylinders': false}),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 0,
+        fields: {...fields, 'usesTwoCylinders': true},
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      ),
+      throwsA(isA<ApiException>()),
+    );
+    expect(writes, 1);
+  });
   for (final failure in [conflict, unavailable]) {
     test(
       'confirms a committed form after ${failure.statusCode} without another write',
