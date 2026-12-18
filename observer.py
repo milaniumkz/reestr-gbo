@@ -250,57 +250,77 @@ class Observer:
 
 START=dt.datetime(2026,12,17,11,tzinfo=UTC)
 END=START+dt.timedelta(hours=1)
-OPERATIONS={
- ('GET','root'):'list',('GET','id'):'detail',('PUT','id'):'save_create',
- ('DELETE','id'):'remove',('POST','claim'):'claim',('POST','heartbeat'):'heartbeat',
- ('POST','release'):'release',('POST','attach'):'attach',('POST','files'):'stage_file',('GET','files'):'read_file',
+TARGET={12,13}
+SOURCES={'backend_file','backend_error_file','backend_journal'}
+METADATA={'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'}
+SIGNATURES={
+ 'STORAGE_ENOENT':re.compile(r'\b(?:ENOENT|NoSuchKey|NoSuchBucket)\b',re.I),
+ 'TIMEOUT':re.compile(r'\b(?:ETIMEDOUT|TimeoutError|TimeoutException|timed out)\b',re.I),
+ 'PRISMA':re.compile(r'\b(?:PrismaClient(?:KnownRequestError|UnknownRequestError|ValidationError|InitializationError|RustPanicError)|P20(?:02|03|24|25|28|34)|P100[128])\b'),
+ 'STORAGE_ENOSPC':re.compile(r'\bENOSPC\b'),
+ 'CONNECTION_ERROR':re.compile(r'\b(?:ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b'),
+ 'DRAFT_MARKER':re.compile(r'\b(?:DRAFT_IN_USE|DRAFT_LEASE_REQUIRED|DRAFT_DELIVERED|DRAFT_VERSION_CONFLICT)\b'),
 }
-METHOD=re.compile(r'"(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) ')
-ROUTE=re.compile(r'/inspection-drafts(?:/([^/]+)(?:/([^/]+)(?:/[^/]+)?)?)?/?$')
-def operation(line, route):
-    match=ROUTE.fullmatch(route.removeprefix('/api/v1'))
-    m=METHOD.search(line)
-    if not match or not m:return 'other_draft'
-    key=match[2] or ('id' if match[1] else 'root')
-    if key not in {'claim','heartbeat','release','attach','files','id','root'}:return 'other_draft'
-    return OPERATIONS.get((m[1],key),'other_draft')
-class DraftObserver(Observer):
+class Correlator(Observer):
+    def __init__(self):
+        super().__init__(now=END)
+        self.since=START
+        self.coverage=collections.Counter()
+        self.sources=collections.Counter()
+    def point(self,code,component,count):
+        if code in METADATA:self.sources[(component,code)]+=count
     def scan(self,line,source):
         stamp=event_time(line)
-        if stamp is None:return
-        self.coverage.add('before' if stamp<START else 'after' if stamp>=END else 'inside')
-        if not START<=stamp<END or PAYMENT.search(line):return
-        if classify(line,source)!=('HTTP_500','drafts'):return
-        route=HTTP.search(line)[1].split('?',1)[0]
-        self.counts[(stamp.strftime('%H:%M'),operation(line,route))]+=1
-    def point(self,code,component,count):
-        if code in {'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'}:self.source[code]+=1
+        if stamp is None:
+            self.coverage[(source,'untimed')]+=1;return
+        if stamp<START:
+            self.coverage[(source,'before')]+=1;return
+        if stamp>=END:
+            self.coverage[(source,'after')]+=1;return
+        self.coverage[(source,'hour')]+=1
+        if stamp.minute not in TARGET:return
+        self.coverage[(source,'incident_minutes')]+=1
+        msg=line
+        if line.startswith('{'):
+            try:
+                obj=json.loads(line)
+                msg=' '.join(v for k in ('MESSAGE','message','error','code','stack') if isinstance(v:=obj.get(k),str))
+            except ValueError:
+                return
+        if PAYMENT.search(msg):return
+        for code,pattern in SIGNATURES.items():
+            if pattern.search(msg):self.counts[(source,stamp.strftime('%H:%M'),code)]+=1
     def run(self):
-        self.coverage=set()
-        self.source=collections.Counter()
-        for suffix in ('','.1','.2.gz'): self.file('nginx','/var/log/nginx/access.log'+suffix)
-        return {'rows':[[m,o,c] for (m,o),c in sorted(self.counts.items())],
-                'coverage':sorted(self.coverage),'source':dict(self.source)}
+        for source,base in [('backend_file','/var/log/reestr/backend.log'),('backend_error_file','/var/log/reestr/backend-error.log')]:
+            for suffix in ('','.1','.2.gz'):self.file(source,base+suffix)
+        self.journal('backend_journal','reestr-backend')
+        return {'signatures':[[s,m,p,c] for (s,m,p),c in sorted(self.counts.items())],
+                'coverage':[[s,b,c] for (s,b),c in sorted(self.coverage.items())],
+                'sources':[[s,p,c] for (s,p),c in sorted(self.sources.items())]}
 def validated(report):
-    if set(report)!={'rows','coverage','source'} or len(report['rows'])>1000:raise ValueError()
-    for m,o,c in report['rows']:
-        if not re.fullmatch(r'11:[0-5][0-9]',m) or o not in set(OPERATIONS.values())|{'other_draft'} or type(c) is not int or not 0<c<1000000:raise ValueError()
-    if not set(report['coverage'])<={'before','after','inside'}:raise ValueError()
-    for k,c in report['source'].items():
-        if k not in {'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'} or type(c) is not int or not 0<c<1000000:raise ValueError()
+    if set(report)!={'signatures','coverage','sources'} or any(len(v)>80 for v in report.values()):raise ValueError()
+    for s,m,p,c in report['signatures']:
+        if s not in SOURCES or m not in {'11:12','11:13'} or p not in SIGNATURES or type(c) is not int or not 0<c<10000000:raise ValueError()
+    for name,labels in [('coverage',{'untimed','before','after','hour','incident_minutes'}),('sources',METADATA)]:
+        for s,p,c in report[name]:
+            if s not in SOURCES or p not in labels or type(c) is not int or not 0<c<10000000:raise ValueError()
     return report
 def selftest():
-    o=DraftObserver();o.coverage=set();o.source=collections.Counter()
-    o.scan('private [17/Dec/2026:16:03:10 +0500] "PUT /api/v1/inspection-drafts/private-id?private=value HTTP/1.1" 500 100','nginx')
-    o.scan('private [17/Dec/2026:17:00:00 +0500] "GET /api/v1/inspection-drafts HTTP/1.1" 500 100','nginx')
-    o.scan('private [17/Dec/2026:16:03:10 +0500] "PUT /api/v1/inspection-drafts/private-id HTTP/1.1" 200 100','nginx')
-    assert o.counts=={('11:03','save_create'):1}
-    assert 'private' not in json.dumps(validated({'rows':[['11:03','save_create',1]],'coverage':['inside','after'],'source':{}}))
+    c=Correlator()
+    for line in [
+        '{"timestamp":"2026-12-17T11:12:01Z","message":"Error ENOENT /private/file"}',
+        '{"timestamp":"2026-12-17T11:02:01Z","message":"Error ENOENT /private/file"}',
+        '{"timestamp":"2026-12-17T11:13:01Z","message":"payment failed ENOENT"}',
+        '{"message":"ENOENT /private/file"}',
+    ]:c.scan(line,'backend_error_file')
+    assert c.counts=={('backend_error_file','11:12','STORAGE_ENOENT'):1}
+    assert c.coverage[('backend_error_file','untimed')]==1
+    assert c.coverage[('backend_error_file','incident_minutes')]==2
 if __name__=='__main__':
     try:
         if sys.argv[1:]==['--selftest']:selftest()
         elif sys.argv[1:]==['--validate']:print(json.dumps(validated(json.loads(sys.stdin.read(200000)))))
-        elif not sys.argv[1:]: print(json.dumps(validated(DraftObserver().run())))
+        elif not sys.argv[1:]:print(json.dumps(validated(Correlator().run())))
         else:raise ValueError()
     except Exception:
         print('Aggregate collection/validation failed; no raw output',file=sys.stderr)
