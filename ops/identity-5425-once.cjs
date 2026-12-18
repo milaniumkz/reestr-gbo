@@ -57,8 +57,9 @@ async function run(){
   const env=dotenv.parse(fs.readFileSync('/opt/reestr/app/backend/.env'));
   const {PrismaClient}=require('/opt/reestr/app/backend/node_modules/@prisma/client');
   db=new PrismaClient({datasources:{db:{url:env.DATABASE_URL}},log:[]});
-  const code=await db.$transaction(tx=>grant(tx,now),{timeout:20000,isolationLevel:'Serializable'});
-  const rows=validate([row('BACKUP_VERIFIED',now),row(code,now),row('OPERATION_COMPLETE',now)]);
+  const operationNow=new Date();
+  const code=await db.$transaction(tx=>grant(tx,operationNow),{timeout:20000,isolationLevel:'Serializable'});
+  const rows=validate([row('BACKUP_VERIFIED',operationNow),row(code,operationNow),row('OPERATION_COMPLETE',operationNow)]);
   for(const r of rows)console.log(JSON.stringify(r));
   if(!['ONE_SESSION_GRANTED','ACCESS_ALREADY_AVAILABLE'].includes(code))process.exitCode=1;
  }catch{console.log(JSON.stringify(row('GRANT_FAILED',now)));process.exitCode=1;}
