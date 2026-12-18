@@ -1,0 +1,10 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+const {classify,event,validate}=require('../identity-5425-readonly.cjs');
+const stamp='2026-01-01T00:00:00.000Z';
+const canary='SYNTHETIC_SECRET_+70000000000_document_00000000-0000-4000-8000-000000000000';
+test('known face mismatch is classified without exporting free text',()=>{const result=classify('Лицо не совпадает с эталоном владельца аккаунта. '+canary);assert.deepEqual(result,['FACE_MISMATCH']);assert(!JSON.stringify(result).includes(canary));});
+test('unknown reasons never pass through',()=>assert.deepEqual(classify(canary),['OTHER_REJECTION']));
+test('service, missing face, movement and expiry codes are distinct',()=>{for(const[reason,code]of [['Сервис видеопроверки недоступен.','ENGINE_UNAVAILABLE'],['Лицо часто пропадает из кадра','FACE_MISSING'],['Повторите поворот головы','MOTION_REQUIRED'],['Срок проверки истёк','CHALLENGE_EXPIRED']])assert(classify(reason).includes(code));});
+test('valid report has exactly four fixed fields',()=>{const rows=[event('FACE_MISMATCH',stamp),event('QUERY_COMPLETE',stamp)];assert.deepEqual(validate(rows),rows);assert.deepEqual(Object.keys(rows[0]).sort(),['code','component','count','time']);});
+test('personal fields, arbitrary values and partial reports are rejected',()=>{for(const item of [{...event('QUERY_COMPLETE',stamp),phone:canary},{...event('QUERY_COMPLETE',stamp),code:canary},{...event('QUERY_COMPLETE',stamp),component:canary},{...event('QUERY_COMPLETE',stamp),count:true}])assert.throws(()=>validate([item]));assert.throws(()=>validate([event('FACE_MISMATCH',stamp)]));});
+test('query never selects any biometric or media fields and declares transaction read-only',()=>{const source=require('node:fs').readFileSync(require.resolve('../identity-5425-readonly.cjs'),'utf8');assert(source.includes('SET TRANSACTION READ ONLY'));for(const field of ['template:true','videoPath:true','referencePath:true','videoSignature:true','secretHash:true'])assert(!source.includes(field));});
