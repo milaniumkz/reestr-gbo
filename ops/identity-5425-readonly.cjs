@@ -73,7 +73,7 @@ async function run(){
   process.stdout.write(JSON.stringify(event('QUERY_FAILED',now))+'\n');process.exitCode=1;
  }finally{if(db)await db.$disconnect().catch(()=>{});}
 }
-if(require.main===module){
+if(require.main===module||process.argv[1]==='-'){
  if(process.argv[2]==='--validate'){
   let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',part=>{input+=part;if(input.length>100000)process.exit(1);});process.stdin.on('end',()=>{try{const rows=validate(input.trim().split('\n').map(l=>JSON.parse(l)));for(const row of rows)console.log(JSON.stringify(row));}catch{console.error('Report validation failed');process.exitCode=1;}});
  }else run();
