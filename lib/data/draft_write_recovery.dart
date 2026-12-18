@@ -1,4 +1,6 @@
 import 'api_client.dart';
+import 'draft_restore_policy.dart';
+import 'inspection_recovery.dart';
 
 typedef DraftRecord = Map<String, dynamic>;
 
@@ -61,6 +63,59 @@ Map _form(Map input, {bool navigation = true}) {
 
 bool _sameForm(Map a, Map b) =>
     _equal(_form(a, navigation: false), _form(b, navigation: false));
+
+// A missing acknowledgement can leave an early, incomplete server checkpoint.
+// Reuse the restore merger only when its result is exactly the current form.
+// Unknown non-empty values (including false/0) cannot be replaced without a base.
+bool _preservesUnacknowledgedValues(
+  Object? remote,
+  Object? local,
+  Object? base,
+  bool known,
+) {
+  if (remote is Map && local is Map) {
+    return remote.keys.every(
+      (key) => _preservesUnacknowledgedValues(
+        remote[key],
+        local[key],
+        base is Map ? base[key] : null,
+        known && base is Map && base.containsKey(key),
+      ),
+    );
+  }
+  if (known) return true;
+  if (remote == null || remote == '') return true;
+  if (remote is Map && remote.isEmpty) return true;
+  if (remote is List && remote.isEmpty) return true;
+  return _equal(remote, local);
+}
+
+bool _canRebaseWithoutChangingForm(
+  DraftRecord remote,
+  DraftRecord fields,
+  DraftRecord? knownFields,
+) {
+  final remoteFields = Map<String, dynamic>.from(remote['fields'] as Map);
+  if (!_preservesUnacknowledgedValues(
+    _form(remoteFields, navigation: false),
+    _form(fields, navigation: false),
+    knownFields == null ? null : _form(knownFields, navigation: false),
+    knownFields != null,
+  )) {
+    return false;
+  }
+  // File compatibility was checked separately against every known checksum.
+  // This operation merges fields only and never downloads/replaces an original.
+  final merged = mergeDraftRecovery(
+    InspectionRecoverySnapshot(
+      fields: fields,
+      files: const {},
+      acknowledgedFields: knownFields,
+    ),
+    {...remote, 'files': <String, dynamic>{}},
+  );
+  return merged != null && _sameForm(merged.fields, fields);
+}
 
 /// Recover a lost acknowledgement only when every remote field/file is known.
 /// A different form or unknown photo remains a conflict; never overwrite it.
@@ -165,7 +220,10 @@ Future<DraftRecord> recoverDraftWrite({
         photoType != null && _sameForm(remote['fields'] as Map, fields);
     final sameFormForCheckpoint =
         photoType == null && _sameForm(remote['fields'] as Map, fields);
-    if (!unchangedBase && !sameFormForPhoto && !sameFormForCheckpoint) {
+    if (!unchangedBase &&
+        !sameFormForPhoto &&
+        !sameFormForCheckpoint &&
+        !_canRebaseWithoutChangingForm(remote, fields, knownFields)) {
       Error.throwWithStackTrace(error, stack);
     }
     final retried = await write((remote['version'] as num).toInt());
