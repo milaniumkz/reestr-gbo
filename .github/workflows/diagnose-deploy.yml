@@ -13,12 +13,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Synthetic reason classification and leakage tests
-        run: node --test ops/tests/identity-5425-readonly.test.cjs
+        run: node --test ops/tests/photo-save-5425-readonly.test.cjs
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
           log-public-key: false
-      - name: Read requested account error codes inside a read-only transaction
+      - name: Read requested inspector photo-save failure codes and draft state
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -28,9 +28,9 @@ jobs:
           umask 077
           mkdir -p "$RUNNER_TEMP/identity-ssh"
           printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/identity-ssh/known_hosts"
-          if ! ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/identity-ssh/known_hosts" -o ConnectTimeout=20 -- "$DEPLOY_USER@$DEPLOY_HOST" 'node -' < ops/identity-5425-readonly.cjs > "$RUNNER_TEMP/identity-observed.ndjson" 2> "$RUNNER_TEMP/identity-ssh/private-stderr"; then
+          if ! ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/identity-ssh/known_hosts" -o ConnectTimeout=20 -- "$DEPLOY_USER@$DEPLOY_HOST" 'node -' < ops/photo-save-5425-readonly.cjs > "$RUNNER_TEMP/identity-observed.ndjson" 2> "$RUNNER_TEMP/identity-ssh/private-stderr"; then
             echo 'Read-only account check failed; unvalidated output withheld.' >&2
             exit 1
           fi
-          node ops/identity-5425-readonly.cjs --validate < "$RUNNER_TEMP/identity-observed.ndjson" > "$RUNNER_TEMP/identity-safe.ndjson"
+          node ops/photo-save-5425-readonly.cjs --validate < "$RUNNER_TEMP/identity-observed.ndjson" > "$RUNNER_TEMP/identity-safe.ndjson"
           cat "$RUNNER_TEMP/identity-safe.ndjson"

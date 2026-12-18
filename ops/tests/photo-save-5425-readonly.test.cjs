@@ -1,0 +1,4 @@
+const test=require('node:test'),assert=require('node:assert/strict'),{classify,event,validate}=require('../photo-save-5425-readonly.cjs');const now=new Date();
+test('separates lease, identity, version and disk errors',()=>{for(const[text,code]of [['Черновик изменён на другом устройстве','DRAFT_VERSION_CONFLICT'],['INSPECTOR_IDENTITY_REQUIRED','IDENTITY_REQUIRED'],['DRAFT_IN_USE','DRAFT_IN_USE'],['ENOSPC','DISK_WRITE_FAILED']])assert(classify(text).includes(code));});
+test('arbitrary text never becomes report content',()=>assert.deepEqual(classify('SYNTHETIC_SECRET_+70000000000'),[]));
+test('report validates only constant four-field data',()=>{const rows=[event('QUERY_COMPLETE','account',now)];assert.deepEqual(validate(rows),rows);assert.throws(()=>validate([{...rows[0],phone:'synthetic'}]));assert.throws(()=>validate([{...rows[0],code:'SYNTHETIC_SECRET'}]));});
