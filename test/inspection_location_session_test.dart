@@ -116,4 +116,35 @@ void main() {
     );
     await expectLater(session.ready(), throwsStateError);
   });
+
+  test(
+    'GPS timeout is not cached and parallel silent retries share a fix',
+    () async {
+      final prompts = <bool>[];
+      final session = InspectionLocationSession(
+        locate: (allowed) async {
+          prompts.add(allowed);
+          return prompts.length == 1 ? null : point;
+        },
+        resolve: (_) async => 'Астана, улица Тест 1',
+      );
+      expect(await session.ready(allowPrompt: true), isNull);
+      expect(await Future.wait([session.point(), session.ready()]), [
+        point,
+        point,
+      ]);
+      expect(prompts, [true, false]);
+    },
+  );
+  test('late GPS response preserves restored draft point', () async {
+    final pending = Completer<Position?>();
+    final session = InspectionLocationSession(
+      locate: (_) => pending.future,
+      resolve: (_) async => '',
+    );
+    final first = session.point();
+    session.position = point;
+    pending.complete(null);
+    expect(await first, same(point));
+  });
 }

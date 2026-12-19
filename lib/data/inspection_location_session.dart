@@ -28,14 +28,19 @@ class InspectionLocationSession {
     bool retry = false,
   }) async {
     if (position != null) return position;
-    if (_positionRequest != null) {
-      final previous = await _positionRequest;
+    final pending = _positionRequest;
+    if (pending != null) {
+      final previous = await pending;
       if (previous != null || !retry) return previous;
     }
-    return _positionRequest = locate(allowPrompt).then((value) {
-      position = value;
-      return position;
-    });
+    return _positionRequest ??= locate(allowPrompt)
+        .then((value) {
+          position ??= value;
+          return position;
+        })
+        .whenComplete(() {
+          _positionRequest = null;
+        });
   }
 
   Future<Position?> ready({
