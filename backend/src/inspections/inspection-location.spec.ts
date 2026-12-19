@@ -9,17 +9,27 @@ function fixture() {
 const user={sub:'admin',phone:'test',roles:['super_admin']};
 const input={organizationId:'org',vehicleId:'vehicle',certificateNumber:'10425',lat:49.9431171,lng:82.6561906,address:'Астана, подставленный адрес'};
 describe('Actual inspection location',()=>{
- it('resolves address from GPS and ignores organization/client address',async()=>{
-  const f=fixture();const lookup=jest.spyOn(f.service as any,'reverseGeocode').mockResolvedValue('Өскемен, фактическое место');
-  expect(await f.service.create(user,input)).toMatchObject({address:'Өскемен, фактическое место',lat:input.lat,lng:input.lng});
-  expect(lookup).toHaveBeenCalledWith(input.lat,input.lng);
-  expect(f.db.organization.findUnique).not.toHaveBeenCalled();
-  expect(f.db.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({metadata:expect.objectContaining({addressSource:'reverse_geocoding'})})}));
+ it('persists the point without waiting or trusting client address',async()=>{
+  const f=fixture();const lookup=jest.spyOn(f.service as any,'reverseGeocode');
+  expect(await f.service.create(user,input)).toMatchObject({address:'GPS: адрес уточняется',lat:input.lat,lng:input.lng});
+  expect(lookup).not.toHaveBeenCalled();
+  expect(f.db.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({metadata:expect.objectContaining({addressSource:'pending'})})}));
  });
- it('blocks creation without an address and never saves GPS as the address',async()=>{
-  const f=fixture();jest.spyOn(f.service as any,'reverseGeocode').mockResolvedValue(undefined);
-  await expect(f.service.create(user,input)).rejects.toThrow('Адрес инспекции не определился');
-  expect(f.db.inspection.create).not.toHaveBeenCalled();
+ it('retries after restart and guards against point changes',async()=>{
+  const row={id:'one',lat:51,lng:71,address:'GPS: адрес уточняется'};
+  const updateMany=jest.fn(async()=>({count:1})),create=jest.fn(async()=>({}));
+  const db={inspection:{findMany:async()=>[row]},$transaction:async(fn:any)=>fn({inspection:{updateMany},auditLog:{create}})};
+  const worker=()=>new InspectionsService(db as never,{} as never,{} as never);
+  const first=worker(),resolve=jest.spyOn(first as any,'reverseGeocode').mockResolvedValue(undefined);
+  await first.processPendingAddresses();await first.processPendingAddresses();
+  expect(resolve).toHaveBeenCalledTimes(1);expect(updateMany).not.toHaveBeenCalled();
+  const second=worker();jest.spyOn(second as any,'reverseGeocode').mockResolvedValue('Астана, Тестовая');
+  await second.processPendingAddresses();
+  expect(updateMany).toHaveBeenCalledWith({where:row,data:{address:'Астана, Тестовая'}});
+  expect(create).toHaveBeenCalledTimes(1);
+  updateMany.mockResolvedValueOnce({count:0});
+  await second.processPendingAddresses();
+  expect(create).toHaveBeenCalledTimes(1);
  });
  it.each([{lat:undefined},{lng:undefined},{lat:91},{lng:181},{lat:''},{lat:NaN}])('rejects absent or invalid GPS: %p',async bad=>{
   const f=fixture();await expect(f.service.create(user,{...input,...bad})).rejects.toThrow('место проведения инспекции');

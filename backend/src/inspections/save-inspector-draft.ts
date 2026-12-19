@@ -1,3 +1,4 @@
+import {pendingAddress} from './inspection-address';
 import {BadRequestException,ConflictException,ForbiddenException,ServiceUnavailableException} from '@nestjs/common';
 import {Prisma} from '@prisma/client';
 import {PrismaService} from '../prisma/prisma.service';
@@ -93,7 +94,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
  const producedAt=cylinderProducedAt(input.cylinder.producedAt),year=input.vehicle.year;
  if(year!=null&&(!Number.isInteger(year)||year<1900||year>2100))throw new BadRequestException('Некорректный год автомобиля');
  if(!Number.isFinite(input.lat)||Math.abs(input.lat)>90||!Number.isFinite(input.lng)||Math.abs(input.lng)>180)throw new BadRequestException('Некорректные координаты инспекции');
- const address=text(input.address,'адрес места инспекции');
+
  // SSI can abort independent inspections that touch nearby index pages.
  // Restart only a transaction PostgreSQL rolled back; each attempt rechecks
  // the editor lease, version, VIN, cylinder and certificate constraints.
@@ -134,6 +135,8 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    const vehicleData={vin,plateNumber,normalizedPlate:plateNumber.replace(/[^0-9a-zA-Zа-яА-Я]/g,'').toUpperCase(),vinLast3:vin.slice(-3),make:input.vehicle.make?.trim()||'Не указано',model:input.vehicle.model?.trim()||'Не указано',year:year??null};
    const ownerData={userId:null,phone,fullName,address:ownerAddress,...identity};
    const cylinderData={serialNumber,manufacturer,shape,volumeLiters:input.cylinder.volumeLiters,reducerName,controlUnitName,producedAt,...period};
+   const address=current && current.lat===input.lat && current.lng===input.lng &&
+     current.address?.trim() && !/^GPS\b/i.test(current.address.trim()) ? current.address : pendingAddress;
    const data={certificateNumber:number,...pair,lat:input.lat,lng:input.lng,address};
    // A lost success response often causes the exact original draft save to
    // be repeated. After permission/version/lease/status guards and both row
@@ -165,7 +168,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    if(cylinder)await tx.gasCylinder.update({where:{id:cylinder.id},data:cylinderData});
    else await tx.gasCylinder.create({data:{vehicleId:vehicle.id,...cylinderData}});
    const saved=current?await tx.inspection.update({where:{id:current.id},data}):await tx.inspection.create({data:{id:input.draftKey,organizationId:input.organizationId,vehicleId:vehicle.id,createdById:source.userId,status:'draft',requireApplicantPhotos:true,...data}});
-   await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.save',entity:'inspection',entityId:saved.id,metadata:{privateDraftId:input.draftKey,vehicleId:vehicle.id,previousVin:previous?.vin,vin,certificateNumber:number,continued:!!current,lat:input.lat,lng:input.lng,address,addressSource:"reverse_geocoding"}}});
+   await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.save',entity:'inspection',entityId:saved.id,metadata:{privateDraftId:input.draftKey,vehicleId:vehicle.id,previousVin:previous?.vin,vin,certificateNumber:number,continued:!!current,lat:input.lat,lng:input.lng,address,addressSource:address===pendingAddress?"pending":"stored"}}});
    return saved.id;
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000}));
  }catch(e){

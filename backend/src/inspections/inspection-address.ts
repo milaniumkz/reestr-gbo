@@ -12,7 +12,8 @@ function format(country: unknown, region: unknown, city: unknown, street: unknow
   return [...new Set([text(country), text(region), locality, road, text(house) ? `д. ${text(house)}` : ''].filter(Boolean))].join(', ').slice(0, 500);
 }
 
-export const inspectionAddressUnavailable = 'Адрес инспекции не определился. Попробуйте снова определить адрес. Без определённого адреса продолжить нельзя.';
+export const pendingAddress = 'GPS: адрес уточняется';
+export const inspectionAddressUnavailable = 'Адрес инспекции не определился. Координаты получены, адрес уточняется.';
 
 export class InspectionAddressResolver {
   constructor(private readonly json: (url: string) => Promise<any> = geocoderJson) {}
