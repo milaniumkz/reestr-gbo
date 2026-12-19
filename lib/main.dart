@@ -2424,7 +2424,23 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     final owner = currentUser?.id;
     final id = _localDraftId;
     try {
-      await location.ready(allowPrompt: allowPrompt);
+      final fix = await location.point(allowPrompt: allowPrompt);
+      if (fix == null && allowPrompt) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+      if (!mounted ||
+          currentUser?.id != owner ||
+          _localDraftId != id ||
+          !identical(location, _inspectionLocation)) {
+        return;
+      }
+      if (fix == null && !allowPrompt) return;
+      try {
+        await location.ready();
+      } catch (_) {
+        // Persist valid coordinates even when reverse geocoding is unavailable.
+      }
+      if (location.position == null) return;
       if (mounted &&
           currentUser?.id == owner &&
           _localDraftId == id &&
