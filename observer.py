@@ -248,79 +248,124 @@ class Observer:
         self.point('COLLECTION_COMPLETE','collector',1)
 
 
-START=dt.datetime(2026,12,17,11,tzinfo=UTC)
+START=dt.datetime(2026,12,18,10,tzinfo=UTC)
 END=START+dt.timedelta(hours=1)
-TARGET={12,13}
-SOURCES={'backend_file','backend_error_file','backend_journal'}
-METADATA={'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'}
-SIGNATURES={
- 'STORAGE_ENOENT':re.compile(r'\b(?:ENOENT|NoSuchKey|NoSuchBucket)\b',re.I),
- 'TIMEOUT':re.compile(r'\b(?:ETIMEDOUT|TimeoutError|TimeoutException|timed out)\b',re.I),
- 'PRISMA':re.compile(r'\b(?:PrismaClient(?:KnownRequestError|UnknownRequestError|ValidationError|InitializationError|RustPanicError)|P20(?:02|03|24|25|28|34)|P100[128])\b'),
- 'STORAGE_ENOSPC':re.compile(r'\bENOSPC\b'),
- 'CONNECTION_ERROR':re.compile(r'\b(?:ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b'),
- 'DRAFT_MARKER':re.compile(r'\b(?:DRAFT_IN_USE|DRAFT_LEASE_REQUIRED|DRAFT_DELIVERED|DRAFT_VERSION_CONFLICT)\b'),
-}
-class Correlator(Observer):
+SOURCES={'nginx','backend_file','backend_error_file','backend_journal'}
+META={'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'}
+REASONS={'DRAFT_IN_USE','DRAFT_LEASE_REQUIRED','DRAFT_DELIVERED','DRAFT_VERSION_CONFLICT'}
+OPS={'claim','heartbeat','release','save','attach','draft-file','draft-other','submit','legacy-save'}
+COVERAGE={'before','hour','after','untimed'}
+ACCESS=re.compile(r'"(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>[^ "]+) HTTP/[0-9.]+" (?P<status>[0-9]{3})\b')
+DRAFT=re.compile(r'^/api/v1/inspection-drafts(?:/([^/]+)(?:/(.*))?)?/?$')
+SUBMIT=re.compile(r'^/api/v1/inspections/[^/]+/(?:submit|status)/?$')
+
+def operation(method,path):
+    if method=='POST' and path.rstrip('/')=='/api/v1/inspections/draft-save':return 'legacy-save',None
+    if method in ('POST','PATCH') and SUBMIT.fullmatch(path):return 'submit',None
+    match=DRAFT.fullmatch(path)
+    if not match:return None,None
+    draft,tail=match.groups()
+    tail=(tail or '').rstrip('/')
+    if method=='POST' and tail in {'claim','heartbeat','release'}:return tail,draft
+    if method=='POST' and tail.startswith('files/'):return 'draft-file',draft
+    if method=='POST' and tail.startswith('attach/'):return 'attach',draft
+    if method=='PUT' and draft and not tail:return 'save',draft
+    return 'draft-other',draft
+
+class Incident(Observer):
     def __init__(self):
         super().__init__(now=END)
         self.since=START
-        self.coverage=collections.Counter()
-        self.sources=collections.Counter()
+        self.stats=collections.Counter()
+        self.failure={}
+        self.success={}
     def point(self,code,component,count):
-        if code in METADATA:self.sources[(component,code)]+=count
+        if code in META:self.stats['coverage',component,code]+=count
     def scan(self,line,source):
         stamp=event_time(line)
-        if stamp is None:
-            self.coverage[(source,'untimed')]+=1;return
-        if stamp<START:
-            self.coverage[(source,'before')]+=1;return
-        if stamp>=END:
-            self.coverage[(source,'after')]+=1;return
-        self.coverage[(source,'hour')]+=1
-        if stamp.minute not in TARGET:return
-        self.coverage[(source,'incident_minutes')]+=1
-        msg=line
-        if line.startswith('{'):
-            try:
-                obj=json.loads(line)
-                msg=' '.join(v for k in ('MESSAGE','message','error','code','stack') if isinstance(v:=obj.get(k),str))
-            except ValueError:
-                return
-        if PAYMENT.search(msg):return
-        for code,pattern in SIGNATURES.items():
-            if pattern.search(msg):self.counts[(source,stamp.strftime('%H:%M'),code)]+=1
+        if stamp is None:self.stats['coverage',source,'untimed']+=1;return
+        if stamp<START:self.stats['coverage',source,'before']+=1;return
+        if stamp>=END:self.stats['coverage',source,'after']+=1;return
+        self.stats['coverage',source,'hour']+=1
+        minute=stamp.strftime('%M')
+        if source=='nginx':
+            if PAYMENT.search(line):return
+            match=ACCESS.search(line)
+            if not match:return
+            op,draft=operation(match['method'],match['path'].split('?',1)[0])
+            if not op:return
+            status=int(match['status'])
+            if not 200<=status<=599:return
+            code='conflict' if status==409 else 'ok' if status<300 else 'other'
+            self.stats['http',minute,op,code]+=1
+            if draft and op in {'claim','heartbeat','save','attach','draft-file'}:
+                key=(op,draft)
+                if code=='conflict':self.failure[key]=min(stamp,self.failure.get(key,stamp))
+                if code=='ok':self.success[key]=max(stamp,self.success.get(key,stamp))
+        else:
+            msg=line
+            if line.startswith('{'):
+                try:
+                    item=json.loads(line)
+                    msg=' '.join(v for k in ('MESSAGE','message','error','code') if isinstance(v:=item.get(k),str))
+                except (ValueError,AttributeError):return
+            if PAYMENT.search(msg):return
+            for reason in REASONS:
+                if re.search(r'\b'+reason+r'\b',msg):self.stats['reason',source,minute,reason]+=1
+    def report(self):
+        for key,stamp in self.failure.items():
+            op=key[0]
+            self.stats['retry',op,'distinct_conflicted']+=1
+            if self.success.get(key,START)>stamp:self.stats['retry',op,'later_ok_same_operation']+=1
+        return [list(k)+[v] for k,v in sorted(self.stats.items())]
     def run(self):
-        for source,base in [('backend_file','/var/log/reestr/backend.log'),('backend_error_file','/var/log/reestr/backend-error.log')]:
+        for source,base in [('nginx','/var/log/nginx/access.log'),('backend_file','/var/log/reestr/backend.log'),
+                            ('backend_error_file','/var/log/reestr/backend-error.log')]:
             for suffix in ('','.1','.2.gz'):self.file(source,base+suffix)
         self.journal('backend_journal','reestr-backend')
-        return {'signatures':[[s,m,p,c] for (s,m,p),c in sorted(self.counts.items())],
-                'coverage':[[s,b,c] for (s,b),c in sorted(self.coverage.items())],
-                'sources':[[s,p,c] for (s,p),c in sorted(self.sources.items())]}
-def validated(report):
-    if set(report)!={'signatures','coverage','sources'} or any(len(v)>80 for v in report.values()):raise ValueError()
-    for s,m,p,c in report['signatures']:
-        if s not in SOURCES or m not in {'11:12','11:13'} or p not in SIGNATURES or type(c) is not int or not 0<c<10000000:raise ValueError()
-    for name,labels in [('coverage',{'untimed','before','after','hour','incident_minutes'}),('sources',METADATA)]:
-        for s,p,c in report[name]:
-            if s not in SOURCES or p not in labels or type(c) is not int or not 0<c<10000000:raise ValueError()
-    return report
+        return self.report()
+
+def validate(rows):
+    if not isinstance(rows,list) or not 1<=len(rows)<=3000:raise ValueError()
+    minutes={f'{n:02}' for n in range(60)}
+    seen=set()
+    for row in rows:
+        k,*fields,count=row
+        if type(count) is not int or not 0<count<10000000:raise ValueError()
+        if k=='coverage' and len(fields)==2 and fields[0] in SOURCES and fields[1] in META|COVERAGE:pass
+        elif k=='http' and len(fields)==3 and fields[0] in minutes and fields[1] in OPS and fields[2] in {'ok','conflict','other'}:pass
+        elif k=='reason' and len(fields)==3 and fields[0] in SOURCES-{'nginx'} and fields[1] in minutes and fields[2] in REASONS:pass
+        elif k=='retry' and len(fields)==2 and fields[0] in OPS and fields[1] in {'distinct_conflicted','later_ok_same_operation'}:pass
+        else:raise ValueError()
+        key=tuple(row[:-1])
+        if key in seen:raise ValueError()
+        seen.add(key)
+    if ('coverage','nginx','SOURCE_FOUND') not in seen:raise ValueError()
+    return rows
+
 def selftest():
-    c=Correlator()
-    for line in [
-        '{"timestamp":"2026-12-17T11:12:01Z","message":"Error ENOENT /private/file"}',
-        '{"timestamp":"2026-12-17T11:02:01Z","message":"Error ENOENT /private/file"}',
-        '{"timestamp":"2026-12-17T11:13:01Z","message":"payment failed ENOENT"}',
-        '{"message":"ENOENT /private/file"}',
-    ]:c.scan(line,'backend_error_file')
-    assert c.counts=={('backend_error_file','11:12','STORAGE_ENOENT'):1}
-    assert c.coverage[('backend_error_file','untimed')]==1
-    assert c.coverage[('backend_error_file','incident_minutes')]==2
+    c=Incident()
+    c.point('SOURCE_FOUND','nginx',1)
+    c.scan('private [18/Dec/2026:15:17:01 +0500] "POST /api/v1/inspection-drafts/FAKE/heartbeat?fixture=secret HTTP/1.1" 409 0','nginx')
+    c.scan('private [18/Dec/2026:15:17:02 +0500] "POST /api/v1/inspection-drafts/FAKE/heartbeat HTTP/1.1" 200 0','nginx')
+    c.scan('private [18/Dec/2026:15:17:03 +0500] "POST /api/v1/inspection-drafts/OTHER/heartbeat HTTP/1.1" 409 0','nginx')
+    c.scan('private [18/Dec/2026:15:17:04 +0500] "POST /api/v1/inspection-drafts/OTHER/claim HTTP/1.1" 200 0','nginx')
+    c.scan('private [18/Dec/2026:16:17:05 +0500] "POST /api/v1/inspection-drafts/OTHER/heartbeat HTTP/1.1" 200 0','nginx')
+    c.scan('{"time":"2026-12-18T10:17:03Z","message":"DRAFT_IN_USE sample private"}','backend_file')
+    rows=validate(c.report())
+    assert ['http','17','heartbeat','conflict',2] in rows
+    assert ['retry','heartbeat','later_ok_same_operation',1] in rows
+    assert ['reason','backend_file','17','DRAFT_IN_USE',1] in rows
+    assert all(v not in json.dumps(rows) for v in ('secret','FAKE','private','OTHER'))
+    try: validate(rows+[['http','17','FAKE','ok',1]])
+    except ValueError:pass
+    else:raise AssertionError()
+
 if __name__=='__main__':
     try:
         if sys.argv[1:]==['--selftest']:selftest()
-        elif sys.argv[1:]==['--validate']:print(json.dumps(validated(json.loads(sys.stdin.read(200000)))))
-        elif not sys.argv[1:]:print(json.dumps(validated(Correlator().run())))
+        elif sys.argv[1:]==['--validate']:print(json.dumps(validate(json.loads(sys.stdin.read(200000)))))
+        elif not sys.argv[1:]:print(json.dumps(validate(Incident().run())))
         else:raise ValueError()
     except Exception:
         print('Aggregate collection/validation failed; no raw output',file=sys.stderr)
