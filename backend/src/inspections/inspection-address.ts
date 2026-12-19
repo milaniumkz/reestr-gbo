@@ -49,12 +49,23 @@ export class InspectionAddressResolver {
       const address = format(a.country, a.state, a.city || a.town || a.village || a.municipality || a.hamlet, a.road || a.pedestrian || a.residential || a.footway, a.house_number);
       if (address) return address;
     }
-    const fallback = await this.json(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}&radius=0.1&limit=1`);
-    const feature = fallback?.features?.[0];
-    const point = feature?.geometry?.coordinates;
-    if (!Array.isArray(point) || !Number.isFinite(point[0]) || !Number.isFinite(point[1]) || distance(lat, lng, point[1], point[0]) > 100) return undefined;
-    const p = feature.properties ?? {};
-    return format(p.country, p.state, p.city || p.town || p.village || p.district, p.street || (p.osm_key === 'highway' ? p.name : undefined), p.housenumber);
+    const fallback = await this.json(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}&radius=0.1&limit=10`);
+    if (!Array.isArray(fallback?.features)) return undefined;
+    let closest = Infinity;
+    let result: string | undefined;
+    for (const feature of fallback.features) {
+      const point = feature?.geometry?.coordinates;
+      if (!Array.isArray(point) || !Number.isFinite(point[0]) || !Number.isFinite(point[1]) ||
+          Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90) continue;
+      const meters = distance(lat, lng, point[1], point[0]);
+      if (!(meters <= 100 && meters < closest)) continue;
+      const p = feature.properties ?? {};
+      const address = format(p.country, p.state, p.city || p.town || p.village || p.district, p.street || (p.osm_key === 'highway' ? p.name : undefined), p.housenumber);
+      if (!address) continue;
+      closest = meters;
+      result = address;
+    }
+    return result;
   }
 }
 

@@ -33,6 +33,21 @@ describe('Inspection address resolution', () => {
     expect(await resolver.resolve(lat, lng)).toBeUndefined();
     expect(await resolver.resolve(lat, lng)).toContain('д. 12');
   });
+  it('selects the closest complete street after an unnamed feature', async () => {
+    const farther = photon([lng, lat + 0.0005]).features[0];
+    farther.properties.street = 'Другая улица';
+    const fetch = jest.fn<(url: string) => Promise<any>>()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({features: [{geometry: {coordinates: [lng, lat]}, properties: {city: 'Астана'}}, farther, photon().features[0]]});
+    expect(await new InspectionAddressResolver(fetch).resolve(lat, lng)).toContain('Тестовая');
+    expect(fetch.mock.calls[1][0]).toContain('radius=0.1&limit=10');
+  });
+  it('never combines an incomplete feature with a distant street', async () => {
+    const fetch = jest.fn<(url: string) => Promise<any>>()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({features: [null, {}, photon([lng, lat + 0.001]).features[0]]});
+    expect(await new InspectionAddressResolver(fetch).resolve(lat, lng)).toBeUndefined();
+  });
   it('rejects invalid coordinates without contacting either service', async () => {
     const fetch = jest.fn<(url: string) => Promise<any>>();
     expect(await new InspectionAddressResolver(fetch).resolve(91, 71)).toBeUndefined();
