@@ -56,11 +56,11 @@ describe('retry inspection creation after a lost response',()=>{
   await expect(f.service.create(actor,input)).rejects.toBeInstanceOf(ForbiddenException);
   expect(f.db.inspection.findUnique).not.toHaveBeenCalled();
  });
- it('keeps the address requirement when resuming a legacy GPS-only record',async()=>{
+ it('does not block when resuming a legacy GPS-only record',async()=>{
   const f=fixture({address:'GPS 43.2,76.9'});
   jest.spyOn(f.service,'resolveLocation').mockRejectedValue(new BadRequestException('Адрес инспекции не определился'));
-  await expect(f.service.create(actor,input)).rejects.toThrow('Адрес инспекции не определился');
-  expect(f.update).not.toHaveBeenCalled();
+  await expect(f.service.create(actor,input)).resolves.toMatchObject({id:'existing'});
+  expect(f.update).toHaveBeenCalled();
  });
  it('propagates validation of changed cylinder data instead of ignoring it',async()=>{
   const f=fixture();f.update.mockRejectedValue(new BadRequestException('Заполните все данные второго баллона'));

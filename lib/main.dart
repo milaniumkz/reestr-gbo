@@ -2435,6 +2435,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         return;
       }
       if (fix == null && !allowPrompt) return;
+      if (fix != null) {
+        await _persistInspectionRecovery(immediateRemote: true);
+        if (!mounted || !identical(location, _inspectionLocation)) return;
+      }
       try {
         await location.ready();
       } catch (_) {
@@ -2455,12 +2459,14 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   Future<Position> _bestInspectionPosition() async {
     final point = await _inspectionLocation.point();
     if (point != null) return point;
-    throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
+    throw StateError(
+      'Не удалось получить координаты. Проверьте доступ к геолокации.',
+    );
   }
 
   Future<Position?> _ensureCurrentInspectionLocation({
     bool allowPrompt = false,
-  }) => _inspectionLocation.ready(allowPrompt: allowPrompt, retry: allowPrompt);
+  }) => _inspectionLocation.point(allowPrompt: allowPrompt, retry: allowPrompt);
 
   void _adoptSavedInspectionLocation(InspectionSummary detail) {
     if (_inspectionLocation.position == null &&
@@ -2485,14 +2491,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _ensureSavedInspectionAddress() async {
+  Future<bool> _restoreInspectionPoint() async {
     if (AppEnvironment.isDemo) return true;
     final id = draftInspectionId;
     if (id == null) return true;
-    if (_inspectionLocation.position != null &&
-        InspectionLocationSession.validAddress(_inspectionLocation.address)) {
-      return true;
-    }
+    if (_inspectionLocation.position != null) return true;
     final location = _inspectionLocation;
     final owner = currentUser?.id;
     final detail = selectedInspection?.id == id
@@ -2504,20 +2507,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       return false;
     }
     _adoptSavedInspectionLocation(detail);
-    if (InspectionLocationSession.validAddress(_inspectionLocation.address)) {
-      return true;
-    }
-    final address = await repositories.inspections
-        .resolveSavedInspectionAddress(id);
-    if (!InspectionLocationSession.validAddress(address)) {
-      throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
-    }
-    if (!mounted ||
-        currentUser?.id != owner ||
-        !identical(location, _inspectionLocation)) {
-      return false;
-    }
-    location.address = address;
     return true;
   }
 
@@ -3917,8 +3906,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       throw StateError('Заполните: ${missing.join(', ')}');
     }
     if (_editingQualityInspection) {
-      if (!await _ensureSavedInspectionAddress()) {
-        throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
+      if (!await _restoreInspectionPoint()) {
+        throw StateError(
+          'Не удалось получить координаты. Проверьте доступ к геолокации.',
+        );
       }
       final parts = vehicleMakeModel.trim().split(RegExp(r'\s+'));
       final detail = await repositories.inspections.updateQualityData(
@@ -3966,14 +3957,18 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       return detail.id;
     }
     final organizationId = await _inspectionOrganizationId();
-    if (draftInspectionId != null && !await _ensureSavedInspectionAddress()) {
-      throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
+    if (draftInspectionId != null && !await _restoreInspectionPoint()) {
+      throw StateError(
+        'Не удалось получить координаты. Проверьте доступ к геолокации.',
+      );
     }
     final position = !AppEnvironment.isDemo
         ? await _ensureCurrentInspectionLocation()
         : await _bestInspectionPosition();
     if (position == null) {
-      throw StateError('Адрес инспекции не определился. Продолжить нельзя.');
+      throw StateError(
+        'Не удалось получить координаты. Проверьте доступ к геолокации.',
+      );
     }
     final certificateNumber = _normalizeCertificateNumber(
       inspectionCertificateNumber,
@@ -4750,11 +4745,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       }
       if (!AppEnvironment.isDemo) {
         if (draftInspectionId != null) {
-          if (!await _ensureSavedInspectionAddress()) return;
+          if (!await _restoreInspectionPoint()) return;
         }
         if (await _ensureCurrentInspectionLocation(allowPrompt: true) == null) {
           throw StateError(
-            'Адрес инспекции не определился. Продолжить нельзя.',
+            'Не удалось получить координаты. Проверьте доступ к геолокации.',
           );
         }
       }
@@ -8254,7 +8249,10 @@ class _InspectionDetailScreen extends StatelessWidget {
                   Icons.location_on_rounded,
                   'АДРЕС',
                   item.inspectionAddress.isEmpty
-                      ? 'Местоположение не определено'
+                      ? (item.inspectionLat != null &&
+                                item.inspectionLng != null
+                            ? 'Координаты сохранены. Адрес уточняется'
+                            : 'Местоположение не определено')
                       : item.inspectionAddress,
                 ),
                 (

@@ -1,6 +1,7 @@
 // Synthetic API state shared across isolated browser contexts (devices).
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const origin=process.env.INSPECTION_TEST_ORIGIN||'http://127.0.0.1:8797';
+const outage=process.env.TEST_ADDRESS_OUTAGE==='1';
 const org='22222222-2222-4222-8222-222222222222',first='11111111-1111-4111-8111-111111111111';
 (async()=>{const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox']});const rows=new Map(),blobs=new Map();let submissions=0,addressResolves=0;
 async function device(owner,grant=false){const c=await browser.newContext(grant?{permissions:['geolocation'],geolocation:{latitude:43.2,longitude:76.9}}:{});await c.addInitScript(owner=>{window.__gpsCalls=0;Object.defineProperty(navigator.geolocation,'getCurrentPosition',{value:(success)=>{window.__gpsCalls++;setTimeout(()=>success({coords:{latitude:43.2,longitude:76.9,accuracy:5,altitude:0,altitudeAccuracy:0,heading:0,speed:0},timestamp:Date.now()}),10)}});for(const[k,v]of Object.entries({accessToken:'a-'+owner,refreshToken:'r-'+owner,lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));},owner);
@@ -9,7 +10,7 @@ async function device(owner,grant=false){const c=await browser.newContext(grant?
  if(path==='/auth/identity/status')value={required:true,verified:true};
  if(path==='/organizations')value={items:[{id:org,bin:'123456789012',type:'inspection_org',name:'Test IO',status:'active',members:[{id:'m',userId:owner,role:'inspector',user:{id:owner}}]}]};
  if(path.includes('/certificate-number/')&&path.endsWith('/availability'))value={available:true};
- if(path==='/inspections/location/resolve'){addressResolves++;value={address:'Астана, улица Тест 1'};}
+ if(path==='/inspections/location/resolve'){addressResolves++;if(outage)return route.fulfill({status:400,json:{message:'Адрес инспекции не определился'}});value={address:'Астана, улица Тест 1'};}
  if(path==='/inspection-drafts')value={items:[...rows.values()].filter(x=>x.userId===owner).map(x=>({...x}))};
  const leaseAction=path.match(/^\/inspection-drafts\/([^/]+)\/(claim|heartbeat|release)$/);
  if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
@@ -34,13 +35,18 @@ try{
  await p.getByRole('button',{name:'НОВАЯ ИНСПЕКЦИЯ',exact:true}).click();
  await p.getByRole('textbox',{name:'НОМЕР СВИДЕТЕЛЬСТВА',exact:true}).fill('777');
  await p.getByRole('textbox',{name:'ФИО / НАИМЕНОВАНИЕ',exact:true}).fill('GPS OWNER');
- await until(()=>[...rows.values()].some(r=>r.fields.inspectionAddress==='Астана, улица Тест 1'));
+ await until(()=>[...rows.values()].some(r=>outage?r.fields.inspectionPosition?.latitude===43.2:r.fields.inspectionAddress==='Астана, улица Тест 1'));
  assert.equal(await p.evaluate(()=>window.__gpsCalls),1);assert.equal(addressResolves,1);
  assert.equal(await p.getByText('Адрес места инспекции',{exact:true}).count(),0);
  await p.getByRole('button',{name:'ПРОДОЛЖИТЬ',exact:true}).click();
  await p.getByRole('textbox',{name:'VIN',exact:true}).waitFor({timeout:10000}).catch(async e=>{console.error('SCREEN',await p.locator('flt-semantics').allTextContents());throw e});
  await until(()=>[...rows.values()].some(r=>r.fields.screen===16));
  assert.equal(await p.evaluate(()=>window.__gpsCalls),1);assert.equal(addressResolves,1);
+ if(outage){
+   assert.ok([...rows.values()].every(r=>!r.fields.inspectionAddress));
+   console.log('PASS coordinates persisted and vehicle step reached on HTTP 400');
+   return;
+ }
  console.log('PASS a new inspection requests GPS once in the background, saves address and advances without a confirmation dialog');
  const second=await device('inspector-a'),q=await second.newPage();await q.goto(origin+'/');await ready(q);await q.getByText('GPS OWNER',{exact:false}).first().click();
  await q.getByRole('textbox',{name:'VIN',exact:true}).waitFor();

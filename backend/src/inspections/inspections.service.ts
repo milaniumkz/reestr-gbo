@@ -1,3 +1,4 @@
+import { pendingAddress } from './inspection-address';
 import {requireLinkedDraftLease} from './draft-lease';
 import {saveInspectorDraft, InspectorDraftData} from './save-inspector-draft';
 import { assertCylinderAvailable } from './cylinder-uniqueness';
@@ -47,7 +48,7 @@ export type UploadedInspectionFile = {
 
 @Injectable()
 export class InspectionsService implements OnModuleInit, OnModuleDestroy {
-  private autoPublishTimer?: NodeJS.Timeout;
+  private addressTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -57,14 +58,53 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     private readonly techPassport: TechPassportService = new TechPassportService(),
   ) {}
 
+  private resolving = false;
+  private cursorId = '';
+  private readonly retryAfter = new Map<string, number>();
+
   onModuleInit() {
-    this.autoPublishTimer = setInterval(() => {
-      // Publication is manual: only the organization leader confirms to registry.
-    }, 60_000);
+    this.addressTimer = setInterval(() => {
+      void this.processPendingAddresses().catch(() => console.warn('Inspection address scan failed'));
+    }, 15000);
+    this.addressTimer.unref();
   }
 
   onModuleDestroy() {
-    if (this.autoPublishTimer) clearInterval(this.autoPublishTimer);
+    if (this.addressTimer) clearInterval(this.addressTimer);
+  }
+
+  // Pending state is durable. A restart only resets the optional retry delay.
+  async processPendingAddresses() {
+    if (this.resolving) return;
+    this.resolving = true;
+    try {
+      const now = Date.now();
+      for (const [id, until] of this.retryAfter) if (until <= now) this.retryAfter.delete(id);
+      const rows = await this.prisma.inspection.findMany({
+        where: { address: pendingAddress, id: { gt: this.cursorId }, lat: { not: null }, lng: { not: null } },
+        select: {id:true,lat:true,lng:true,address:true}, orderBy: { id: 'asc' }, take: 25,
+      });
+      for (const row of rows) {
+        this.cursorId = row.id;
+        if (this.retryAfter.has(row.id)) continue;
+        try {
+          await this.requireStoredAddress(row);
+        } catch (error) {
+          if (!(error instanceof BadRequestException)) console.warn('Inspection address update deferred');
+          this.retryAfter.set(row.id, Date.now() + 300000);
+        }
+      }
+      if (rows.length < 25) this.cursorId = '';
+    } finally {
+      this.resolving = false;
+    }
+  }
+
+  private checkStoredPoint(row: Pick<Inspection,'lat'|'lng'|'address'>) {
+    if (row.address?.trim() && !/^GPS\b/i.test(row.address.trim())) return;
+    if (this.coordinate(row.lat ?? undefined,-90,90) === undefined ||
+        this.coordinate(row.lng ?? undefined,-180,180) === undefined)
+      throw new BadRequestException('Не удалось определить место проведения инспекции');
   }
 
   async list(
@@ -198,7 +238,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     const resume = async (draft: typeof existingDraft, certificate: typeof existingCertificate) => {
       if (certificate || !draft || !user?.sub || draft.createdById !== user.sub ||
           draft.status !== "draft" || draft.vehicleId !== vehicleId) return null;
-      await this.requireStoredAddress(draft);
+      this.checkStoredPoint(draft);
       return this.updateData(user, draft.id, {...input, vehicleId, certificateNumber});
     };
     if (existingCertificate || existingDraft) {
@@ -214,9 +254,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException("Не удалось определить место проведения инспекции. Включите геолокацию и повторите отправку");
     }
     // The organization and owner addresses are never evidence of the visit location.
-    const resolvedAddress = await this.reverseGeocode(lat, lng);
-    if (!resolvedAddress) throw new BadRequestException(inspectionAddressUnavailable);
-    const address = resolvedAddress;
+    const address = pendingAddress;
     let pair: ReturnType<typeof cylinderPair>;
     if (input.usesTwoCylinders === true) {
       const vehicle = await this.prisma.vehicle.findUnique({where:{id:vehicleId},include:{cylinders:true}});
@@ -258,7 +296,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
         action: "inspection.create",
         entity: "inspection",
         entityId: inspection.id,
-        metadata: { organizationId, vehicleId, certificateNumber, lat, lng, address, locationSource: "device_coordinates", addressSource: "reverse_geocoding" },
+        metadata: { organizationId, vehicleId, certificateNumber, lat, lng, address, locationSource: "device_coordinates", addressSource: "pending" },
       },
     });
     return inspection;
@@ -327,7 +365,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (["submitted", "quality_approved", "approved"].includes(status)) {
-      await this.requireStoredAddress(existing);
+      this.checkStoredPoint(existing);
     }
 
     // Keep the existing return command compatible with old clients, but route
@@ -427,16 +465,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
   async saveInspectorDraft(user: RequestUser, input: InspectorDraftData) {
     const lat = this.coordinate(input?.lat,-90,90), lng = this.coordinate(input?.lng,-180,180);
     if (lat === undefined || lng === undefined) throw new BadRequestException("Не удалось определить место проведения инспекции");
-    const linked = input.inspectionId || input.draftKey;
-    const previous = typeof linked === "string" ? await this.prisma.inspection.findUnique({where:{id:linked}}) : null;
-    let address: string | undefined;
-    if (previous && previous.createdById === user.sub && previous.organizationId === input.organizationId && previous.lat === lat && previous.lng === lng) {
-      address = await this.requireStoredAddress(previous);
-    } else {
-      address = await this.reverseGeocode(lat,lng);
-    }
-    if (!address) throw new BadRequestException(inspectionAddressUnavailable);
-    const id = await saveInspectorDraft(this.prisma,user,{...input,lat,lng,address});
+    const id = await saveInspectorDraft(this.prisma,user,{...input,lat,lng,address:pendingAddress});
     return this.detail(id,user);
   }
 
@@ -934,7 +963,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     min: number,
     max: number,
   ) {
-    if (value == null || (typeof value === "string" && !value.trim())) return undefined;
+    if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim())) return undefined;
     const parsed = Number(value);
     if (!Number.isFinite(parsed) || parsed < min || parsed > max)
       return undefined;

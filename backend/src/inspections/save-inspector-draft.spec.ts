@@ -11,16 +11,16 @@ function fixture(previous:unknown=null){
  return {db,service,resolve};
 }
 describe('atomic inspector draft location',()=>{
- it('uses a server-resolved address rather than accepting a GPS placeholder from the form',async()=>{
+ it('does not wait for geocoding',async()=>{
   const f=fixture();await expect(f.service.saveInspectorDraft(actor,input)).resolves.toMatchObject({id});
-  expect(f.resolve).toHaveBeenCalledWith(51.1,71.4);expect(f.db.$transaction).toHaveBeenCalledTimes(1);
+  expect(f.resolve).not.toHaveBeenCalled();expect(f.db.$transaction).toHaveBeenCalledTimes(1);
  });
  it('retries rolled-back serializable conflicts without asking the editor to repeat',async()=>{
   const f=fixture();
   f.db.$transaction.mockRejectedValueOnce({code:'P2034'}).mockRejectedValueOnce({code:'P2010',meta:{code:'40001'}});
   await expect(f.service.saveInspectorDraft(actor,input)).resolves.toMatchObject({id});
   expect(f.db.$transaction).toHaveBeenCalledTimes(3);
-  expect(f.resolve).toHaveBeenCalledTimes(1);
+  expect(f.resolve).not.toHaveBeenCalled();
  });
  it('does not retry a genuine form validation failure',async()=>{
   const f=fixture();
@@ -29,18 +29,18 @@ describe('atomic inspector draft location',()=>{
   await expect(f.service.saveInspectorDraft(actor,input)).rejects.toThrow('Черновик на другом устройстве');
   expect(f.db.$transaction).toHaveBeenCalledTimes(1);
  });
- it('rejects an unresolved address before writing even if the client supplied text',async()=>{
+ it('saves coordinates despite an unavailable geocoder',async()=>{
   const f=fixture();f.resolve.mockResolvedValue(undefined);
-  await expect(f.service.saveInspectorDraft(actor,{...input,address:'Fake address'})).rejects.toThrow('Адрес инспекции не определился');
-  expect(f.db.$transaction).not.toHaveBeenCalled();
+  await expect(f.service.saveInspectorDraft(actor,{...input,address:'Fake address'})).resolves.toMatchObject({id});
+  expect(f.db.$transaction).toHaveBeenCalledTimes(1);
  });
  it('reuses the original resolved point of the same owned inspection without geocoding again',async()=>{
   const f=fixture({id,createdById:actor.sub,organizationId:'org',lat:51.1,lng:71.4,address:'Астана, улица Тест 1'});
   await f.service.saveInspectorDraft(actor,input);expect(f.resolve).not.toHaveBeenCalled();
  });
- it('keeps the repaired address returned for a legacy inspection with an empty stored address',async()=>{
+ it('defers geocoding for legacy points',async()=>{
   const f=fixture({id,createdById:actor.sub,organizationId:'org',lat:51.1,lng:71.4,address:null});
-  jest.spyOn(f.service as any,'requireStoredAddress').mockResolvedValue('Астана, исправленный адрес');
+
   await expect(f.service.saveInspectorDraft(actor,input)).resolves.toMatchObject({id});
   expect(f.resolve).not.toHaveBeenCalled();
  });
