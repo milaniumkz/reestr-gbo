@@ -1,7 +1,7 @@
-name: ERSI draft error attribution (read-only)
+name: ERSI inspection status aggregation (read-only)
 on:
   push:
-    branches: ['ops/ersi-draft-500-readonly-20261218']
+    branches: ['ops/ersi-inspections-readonly-20261220']
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   observe:
-    if: github.ref == 'refs/heads/ops/ersi-draft-500-readonly-20261218'
+    if: github.ref == 'refs/heads/ops/ersi-inspections-readonly-20261220'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 6

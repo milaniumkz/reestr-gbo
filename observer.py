@@ -248,124 +248,108 @@ class Observer:
         self.point('COLLECTION_COMPLETE','collector',1)
 
 
-START=dt.datetime(2026,12,18,10,tzinfo=UTC)
-END=START+dt.timedelta(hours=1)
-SOURCES={'nginx','backend_file','backend_error_file','backend_journal'}
-META={'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'}
-REASONS={'DRAFT_IN_USE','DRAFT_LEASE_REQUIRED','DRAFT_DELIVERED','DRAFT_VERSION_CONFLICT'}
-OPS={'claim','heartbeat','release','save','attach','draft-file','draft-other','submit','legacy-save'}
-COVERAGE={'before','hour','after','untimed'}
-ACCESS=re.compile(r'"(?P<method>GET|POST|PUT|PATCH|DELETE) (?P<path>[^ "]+) HTTP/[0-9.]+" (?P<status>[0-9]{3})\b')
-DRAFT=re.compile(r'^/api/v1/inspection-drafts(?:/([^/]+)(?:/(.*))?)?/?$')
-SUBMIT=re.compile(r'^/api/v1/inspections/[^/]+/(?:submit|status)/?$')
-
+START=dt.datetime(2026,12,19,5,tzinfo=UTC)
+END=START+dt.timedelta(hours=3)
+STOP=END+dt.timedelta(hours=1)
+STATUS={400,502}
+KINDS={'list','create','legacy-save','location','moderation','certificate-number','detail','status','data','readiness','photos','quality','delete','other'}
+ACCESS=re.compile(r'"(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) ([^ "]+) HTTP/[0-9.]+" ([0-9]{3})\b')
+ENTITY=re.compile(r'^/api/v1/inspections/([A-Za-z0-9_-]{1,128})(?:/([A-Za-z0-9_/-]{1,160}))?$')
 def operation(method,path):
-    if method=='POST' and path.rstrip('/')=='/api/v1/inspections/draft-save':return 'legacy-save',None
-    if method in ('POST','PATCH') and SUBMIT.fullmatch(path):return 'submit',None
-    match=DRAFT.fullmatch(path)
-    if not match:return None,None
-    draft,tail=match.groups()
-    tail=(tail or '').rstrip('/')
-    if method=='POST' and tail in {'claim','heartbeat','release'}:return tail,draft
-    if method=='POST' and tail.startswith('files/'):return 'draft-file',draft
-    if method=='POST' and tail.startswith('attach/'):return 'attach',draft
-    if method=='PUT' and draft and not tail:return 'save',draft
-    return 'draft-other',draft
-
-class Incident(Observer):
+    if path=='/api/v1/inspections':return {'GET':'list','POST':'create'}.get(method,'other'),None
+    if path=='/api/v1/inspections/draft-save':return 'legacy-save',None
+    if path=='/api/v1/inspections/location/resolve':return 'location',None
+    if path.startswith('/api/v1/inspections/photo-moderation/'):return 'moderation',None
+    if path.startswith('/api/v1/inspections/certificate-number/'):return 'certificate-number',None
+    m=ENTITY.fullmatch(path)
+    if m:
+        tail=m[2] or ''
+        kind={'':'delete' if method=='DELETE' else 'detail','status':'status','data':'data','admin-data':'data','review-data':'data','readiness':'readiness','photos':'photos','location/resolve':'location','quality-review/claim':'quality','quality-review/release':'quality'}.get(tail,'photos' if tail.startswith('photos/') else 'other')
+        return kind, (method,path) if method in ('PATCH','PUT','POST','DELETE') and kind!='other' else None
+    if path.startswith('/api/v1/inspections/'):return 'other',None
+    return None,None
+class Inspect(Observer):
     def __init__(self):
-        super().__init__(now=END)
+        super().__init__(now=STOP)
         self.since=START
         self.stats=collections.Counter()
-        self.failure={}
-        self.success={}
+        self.bad={}
+        self.ok={}
     def point(self,code,component,count):
-        if code in META:self.stats['coverage',component,code]+=count
+        if component=='nginx' and code in {'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT'}:
+            self.stats['coverage',code]+=count
     def scan(self,line,source):
         stamp=event_time(line)
-        if stamp is None:self.stats['coverage',source,'untimed']+=1;return
-        if stamp<START:self.stats['coverage',source,'before']+=1;return
-        if stamp>=END:self.stats['coverage',source,'after']+=1;return
-        self.stats['coverage',source,'hour']+=1
-        minute=stamp.strftime('%M')
-        if source=='nginx':
-            if PAYMENT.search(line):return
-            match=ACCESS.search(line)
-            if not match:return
-            op,draft=operation(match['method'],match['path'].split('?',1)[0])
-            if not op:return
-            status=int(match['status'])
-            if not 200<=status<=599:return
-            code='conflict' if status==409 else 'ok' if status<300 else 'other'
-            self.stats['http',minute,op,code]+=1
-            if draft and op in {'claim','heartbeat','save','attach','draft-file'}:
-                key=(op,draft)
-                if code=='conflict':self.failure[key]=min(stamp,self.failure.get(key,stamp))
-                if code=='ok':self.success[key]=max(stamp,self.success.get(key,stamp))
-        else:
-            msg=line
-            if line.startswith('{'):
-                try:
-                    item=json.loads(line)
-                    msg=' '.join(v for k in ('MESSAGE','message','error','code') if isinstance(v:=item.get(k),str))
-                except (ValueError,AttributeError):return
-            if PAYMENT.search(msg):return
-            for reason in REASONS:
-                if re.search(r'\b'+reason+r'\b',msg):self.stats['reason',source,minute,reason]+=1
-    def report(self):
-        for key,stamp in self.failure.items():
-            op=key[0]
-            self.stats['retry',op,'distinct_conflicted']+=1
-            if self.success.get(key,START)>stamp:self.stats['retry',op,'later_ok_same_operation']+=1
-        return [list(k)+[v] for k,v in sorted(self.stats.items())]
+        if stamp is None:return
+        if not START<=stamp<STOP:return
+        self.stats['coverage','in_window']+=1
+        if PAYMENT.search(line):return
+        m=ACCESS.search(line)
+        if not m:return
+        status=int(m[3])
+        kind,entity=operation(m[1],m[2].split('?',1)[0].rstrip('/'))
+        if kind is None:return
+        if stamp<END and status in STATUS:
+            self.stats['http',stamp.strftime('%H:%M'),kind,status]+=1
+            if entity:
+                k=(kind,entity)
+                self.bad[k]=max(self.bad.get(k,stamp),stamp)
+        if 200<=status<300 and entity:
+            if len(self.ok)>60000:raise ValueError('scope bounds')
+            k=(kind,entity)
+            self.ok[k]=max(self.ok.get(k,stamp),stamp)
     def run(self):
-        for source,base in [('nginx','/var/log/nginx/access.log'),('backend_file','/var/log/reestr/backend.log'),
-                            ('backend_error_file','/var/log/reestr/backend-error.log')]:
-            for suffix in ('','.1','.2.gz'):self.file(source,base+suffix)
-        self.journal('backend_journal','reestr-backend')
+        for suffix in ('','.1','.2.gz'):
+            self.file('nginx','/var/log/nginx/access.log'+suffix)
         return self.report()
-
-def validate(rows):
-    if not isinstance(rows,list) or not 1<=len(rows)<=3000:raise ValueError()
-    minutes={f'{n:02}' for n in range(60)}
+    def report(self):
+        report=self.stats.copy()
+        for key,stamp in self.bad.items():
+            report['retry',key[0],'distinct_eligible']+=1
+            if self.ok.get(key,START)>stamp:
+                report['retry',key[0],'later_same_path_and_method_2xx']+=1
+        return [list(k)+[n] for k,n in sorted(report.items())]
+def validate_inspect(rows):
+    if not isinstance(rows,list) or not 1<=len(rows)<=6000:raise ValueError()
+    allowed_minutes={f'{h:02}:{m:02}' for h in range(5,8) for m in range(60)}
     seen=set()
     for row in rows:
-        k,*fields,count=row
+        if not isinstance(row,list) or len(row)<3:raise ValueError()
+        kind,*fields,count=row
         if type(count) is not int or not 0<count<10000000:raise ValueError()
-        if k=='coverage' and len(fields)==2 and fields[0] in SOURCES and fields[1] in META|COVERAGE:pass
-        elif k=='http' and len(fields)==3 and fields[0] in minutes and fields[1] in OPS and fields[2] in {'ok','conflict','other'}:pass
-        elif k=='reason' and len(fields)==3 and fields[0] in SOURCES-{'nginx'} and fields[1] in minutes and fields[2] in REASONS:pass
-        elif k=='retry' and len(fields)==2 and fields[0] in OPS and fields[1] in {'distinct_conflicted','later_ok_same_operation'}:pass
+        if kind=='coverage' and len(fields)==1 and fields[0] in {'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT','in_window'}:pass
+        elif kind=='http' and len(fields)==3 and fields[0] in allowed_minutes and fields[1] in KINDS and fields[2] in STATUS:pass
+        elif kind=='retry' and len(fields)==2 and fields[0] in KINDS and fields[1] in {'distinct_eligible','later_same_path_and_method_2xx'}:pass
         else:raise ValueError()
         key=tuple(row[:-1])
         if key in seen:raise ValueError()
         seen.add(key)
-    if ('coverage','nginx','SOURCE_FOUND') not in seen:raise ValueError()
+    if ('coverage','SOURCE_FOUND') not in seen or ('coverage','in_window') not in seen:raise ValueError()
     return rows
-
-def selftest():
-    c=Incident()
-    c.point('SOURCE_FOUND','nginx',1)
-    c.scan('private [18/Dec/2026:15:17:01 +0500] "POST /api/v1/inspection-drafts/FAKE/heartbeat?fixture=secret HTTP/1.1" 409 0','nginx')
-    c.scan('private [18/Dec/2026:15:17:02 +0500] "POST /api/v1/inspection-drafts/FAKE/heartbeat HTTP/1.1" 200 0','nginx')
-    c.scan('private [18/Dec/2026:15:17:03 +0500] "POST /api/v1/inspection-drafts/OTHER/heartbeat HTTP/1.1" 409 0','nginx')
-    c.scan('private [18/Dec/2026:15:17:04 +0500] "POST /api/v1/inspection-drafts/OTHER/claim HTTP/1.1" 200 0','nginx')
-    c.scan('private [18/Dec/2026:16:17:05 +0500] "POST /api/v1/inspection-drafts/OTHER/heartbeat HTTP/1.1" 200 0','nginx')
-    c.scan('{"time":"2026-12-18T10:17:03Z","message":"DRAFT_IN_USE sample private"}','backend_file')
-    rows=validate(c.report())
-    assert ['http','17','heartbeat','conflict',2] in rows
-    assert ['retry','heartbeat','later_ok_same_operation',1] in rows
-    assert ['reason','backend_file','17','DRAFT_IN_USE',1] in rows
-    assert all(v not in json.dumps(rows) for v in ('secret','FAKE','private','OTHER'))
-    try: validate(rows+[['http','17','FAKE','ok',1]])
+def selftest_inspect():
+    x=Inspect();x.point('SOURCE_FOUND','nginx',1)
+    for m,path,status,stamp in [
+        ('GET','/api/v1/inspections?key=DONTEMIT',400,'11:06:00'),
+        ('PATCH','/api/v1/inspections/synthetic-id/status',502,'11:06:01'),
+        ('GET','/api/v1/inspections/synthetic-id/status',200,'11:06:02'),
+        ('POST','/api/v1/payments',400,'11:06:03'),
+        ('PATCH','/api/v1/inspections/synthetic-id/status',200,'13:06:09'),
+        ('PATCH','/api/v1/inspections/synthetic-other/status',400,'13:06:10'),
+    ]:
+        x.scan(f'client [19/Dec/2026:{stamp} +0500] "{m} {path} HTTP/1.1" {status} 42','nginx')
+    rows=validate_inspect(x.report())
+    assert ['http','06:06','list',400,1] in rows
+    assert ['http','06:06','status',502,1] in rows
+    assert ['retry','status','later_same_path_and_method_2xx',1] in rows
+    assert all(s not in json.dumps(rows) for s in ('DONTEMIT','synthetic','client','payments','13:06'))
+    try:validate_inspect(rows+[['http','06:06','secretthing',400,1]])
     except ValueError:pass
     else:raise AssertionError()
-
 if __name__=='__main__':
     try:
-        if sys.argv[1:]==['--selftest']:selftest()
-        elif sys.argv[1:]==['--validate']:print(json.dumps(validate(json.loads(sys.stdin.read(200000)))))
-        elif not sys.argv[1:]:print(json.dumps(validate(Incident().run())))
+        if sys.argv[1:]==['--selftest']:selftest_inspect()
+        elif sys.argv[1:]==['--validate']:print(json.dumps(validate_inspect(json.loads(sys.stdin.read(300000)))))
+        elif not sys.argv[1:]:print(json.dumps(validate_inspect(Inspect().run())))
         else:raise ValueError()
     except Exception:
         print('Aggregate collection/validation failed; no raw output',file=sys.stderr)
