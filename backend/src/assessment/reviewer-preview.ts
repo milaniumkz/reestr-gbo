@@ -4,6 +4,8 @@ import { createServer as createSecureServer } from 'node:https';
 import bcrypt from 'bcryptjs';
 import { assessmentViews, AssessmentSession, canReadAssessment } from './assessment-access';
 
+import { parseWorkspace, reviewerWorkspaceHtml, reviewerWorkspaceCss, reviewerWorkspaceJs } from './reviewer-workspace';
+import type { WorkspaceQuery } from './reviewer-workspace';
 import type { ReviewerScreen } from './reviewer-projection';
 
 const fixture = {
@@ -126,7 +128,7 @@ document.getElementById('exit').onclick=async()=>{
 
 type AuditEntry = { time: string; event: 'sign-in' | 'sign-out' | 'read' | 'revoke'; status: number };
 type PublicOptions = { enabled: () => boolean };
-type Options = { external?: PublicOptions; tls?: { key: Buffer; cert: Buffer }; audit?: (entry: AuditEntry) => void; username: string; passwordHash: string; accountEnds: Date | null; origin: string; now?: () => Date; load?: (view: string, resource: string, page: number) => Promise<ReviewerScreen | undefined> };
+type Options = { workspace?: (query: WorkspaceQuery) => Promise<unknown>; external?: PublicOptions; tls?: { key: Buffer; cert: Buffer }; audit?: (entry: AuditEntry) => void; username: string; passwordHash: string; accountEnds: Date | null; origin: string; now?: () => Date; load?: (view: string, resource: string, page: number) => Promise<ReviewerScreen | undefined> };
 const sessionSecret = (value: string) => createHash('sha256').update(value).digest('hex');
 async function boundedBody(req: IncomingMessage) {
   const parts: Buffer[] = [];
@@ -172,7 +174,7 @@ export function reviewerPreview(opts: Options) {
     const raw = req.url ?? '';
     const event = raw === '/session' && req.method === 'POST' ? 'sign-in'
       : raw === '/logout' && req.method === 'POST' ? 'sign-out'
-      : req.method === 'GET' && raw.startsWith('/review/') ? 'read' : null;
+      : req.method === 'GET' && (raw.startsWith('/review/') || raw.startsWith('/workspace/')) ? 'read' : null;
     const cookieFlags = `HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -190,6 +192,9 @@ export function reviewerPreview(opts: Options) {
       if ((req.method==='POST' && req.headers.origin !== opts.origin) ||
           (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))) return denied(403);
       if (req.method==='GET') {
+        if(raw==='/'&&opts.external&&opts.workspace) return reply(200,reviewerWorkspaceHtml,'text/html; charset=utf-8');
+        if(raw==='/workspace.css'&&opts.external&&opts.workspace) return reply(200,reviewerWorkspaceCss,'text/css; charset=utf-8');
+        if(raw==='/workspace.js'&&opts.external&&opts.workspace) return reply(200,reviewerWorkspaceJs,'text/javascript; charset=utf-8');
         if(raw==='/') return reply(200,opts.external ? doc.replace('УЧЕБНЫЙ СТЕНД','ТОЛЬКО ПРОСМОТР') : doc,'text/html; charset=utf-8');
         if(raw==='/style.css') return reply(200,css,'text/css; charset=utf-8');
         if(raw==='/client.js') return reply(200,js,'text/javascript; charset=utf-8');
@@ -220,11 +225,23 @@ export function reviewerPreview(opts: Options) {
       }
       if (raw==='/logout' && req.method==='POST') {
         sessions.delete(digest);
-        res.setHeader('Set-Cookie','ersi_review=; ${cookieFlags}; Max-Age=0');
+        res.setHeader('Set-Cookie',`${cookieName}=; ${cookieFlags}; Max-Age=0`);
         return reply(200,{ok:true});
       }
       if(opts.external && raw==='/session-status' && req.method==='GET')
         return sessions.has(digest) ? reply(200,{ok:true}) : denied(401);
+      if (raw.startsWith('/workspace/')) {
+        if (!opts.external || !opts.workspace) return denied(404);
+        const query=parseWorkspace(raw);
+        if (!query) return denied(404);
+        const session=sessions.get(digest)??null;
+        if (!session) return denied(401);
+        if (!canReadAssessment(session,req.method??'',query.mode,'dashboard',date)) return denied(403);
+        let data: unknown;
+        try {data=await opts.workspace(query);} catch {return denied(503);}
+        if (!accountActive() || !canReadAssessment(sessions.get(digest)??null,'GET',query.mode,'dashboard',now())) return denied(401);
+        return reply(200,data);
+      }
       const route=/^\/review\/(admin|inspector|control)\/([a-z-]+)(?:[?]page=([0-9]{1,5}))?$/.exec(raw);
       if(!route || (route[3] && (!opts.external || route[2]==='dashboard'))) return denied(404);
       const session=sessions.get(digest) ?? null;

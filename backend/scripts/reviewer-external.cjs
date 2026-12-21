@@ -6,6 +6,12 @@ function enabled() {
   const stat = lstatSync(process.env.REVIEWER_ENABLED_FILE);
   return stat.isFile() && stat.uid === 0 && (stat.mode & 0o022) === 0;
 }
+function route(section) {
+  if (section==='drafts') return {dataset:'inspections',statuses:['draft']};
+  if (section==='quality') return {dataset:'inspections',statuses:['submitted','quality-approved','approved','rejected']};
+  if (section==='registry') return {dataset:'certificates',statuses:[]};
+  return {dataset:section,statuses:[]};
+}
 async function main() {
   const target = new URL(process.env.REVIEWER_DATABASE_URL || '');
   if (target.protocol !== 'postgresql:' || target.username !== 'ersi_reviewer_reader' ||
@@ -25,6 +31,12 @@ async function main() {
       EXISTS (SELECT FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=current_user)) AS member`;
   if (state?.role !== 'ersi_reviewer_reader' || state.readonly !== 'on' || !state.permitted ||
       state.writable || state.elevated || state.member) throw new Error('Reviewer permissions invalid');
+  const [v2] = await client.$queryRaw`
+    SELECT has_table_privilege(current_user,'ersi_review.workspace_v2','SELECT') AS readable,
+      has_table_privilege(current_user,'ersi_review.workspace_v2','INSERT,UPDATE,DELETE,TRUNCATE') AS writable,
+      has_table_privilege(current_user,'ersi_review.workspace_secret_v2','SELECT') AS secret
+  `;
+  if (!v2?.readable || v2.writable || v2.secret) throw new Error('Reviewer workspace permissions invalid');
   const app = reviewerPreview({
     username:process.env.REVIEWER_USERNAME,
     passwordHash:process.env.REVIEWER_PASSWORD_HASH,
@@ -32,6 +44,23 @@ async function main() {
     origin:process.env.REVIEWER_ORIGIN,
     external:{enabled},
     audit:record=>console.info(JSON.stringify(record)),
+    async workspace(q) {
+      const {dataset,statuses}=route(q.section);
+      if(statuses.length&&q.status&&!statuses.includes(q.status))return {rows:[],more:false};
+      const rows=await client.$queryRaw`
+        SELECT ref,org,code,org_code AS "orgCode",status,label,summary,
+          CASE WHEN ${q.item}='' THEN NULL ELSE details END AS details,
+          CASE WHEN ${q.item}='' THEN '' ELSE link END AS link
+        FROM ersi_review.workspace_v2
+        WHERE dataset=${dataset}
+          AND (${statuses.length}::int=0 OR status=ANY(string_to_array(${statuses.join(',')},',')))
+          AND (${q.status}='' OR status=${q.status})
+          AND (${q.org}='' OR org=${q.org})
+          AND (${q.item}='' OR ref=${q.item})
+          AND (${q.code}='' OR code LIKE ('%'||${q.code}||'%'))
+        ORDER BY sort DESC,ref LIMIT 26 OFFSET ${q.page*25}`;
+      return {rows:rows.slice(0,25),more:rows.length>25&&q.page<9999};
+    },
     async load(view, resource, page) {
       const rows = await client.$queryRaw`
         SELECT title, label, value FROM ersi_review.overview_v1
