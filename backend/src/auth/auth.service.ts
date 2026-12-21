@@ -50,7 +50,7 @@ export class AuthService {
       const passwordChangeToken = await this.jwt.signAsync({sub:user.id,scope:'password_change',pv:user.passwordVersion,role,offerVersion:input.offerVersion,bin:input.bin?.trim(),deviceName:input.deviceName},{secret:this.jwtSecret('JWT_ACCESS_SECRET'),expiresIn:'10m'});
       return {requiresPasswordChange:true as const,passwordChangeToken};
     }
-    return this.startSession(user.id,{...input,role},ipAddress);
+    return this.startSession(user.id,{...input,role},ipAddress,user.passwordVersion);
   }
 
   async changeInitialPassword(token:string,password:string,confirmation:string,ipAddress?:string) {
@@ -124,7 +124,7 @@ export class AuthService {
     return organizationId;
   }
 
-  private async startSession(userId:string,input:LoginContext,ipAddress?:string) {
+  private async startSession(userId:string,input:LoginContext,ipAddress?:string,verifiedVersion?:number) {
     const user=await this.prisma.user.findUniqueOrThrow({where:{id:userId},include:{roles:true}});
     if(user.mustChangePassword||user.isBlocked) throw new ForbiddenException('Требуется смена пароля или пользователь заблокирован');
     if (input.offerVersion && input.offerVersion !== PUBLISHED_OFFER.version) throw new BadRequestException('Условия оферты обновлены. Обновите страницу или приложение и повторите вход');
@@ -136,7 +136,36 @@ export class AuthService {
     await this.prisma.user.update({where:{id:userId},data:{lastLoginAt:new Date()}});
     await this.audit.log('auth.login','session',session.id,user.id,{requestedRole:input.role,deviceName:input.deviceName},ipAddress);
     if (input.offerVersion) await this.audit.log('auth.offer_accepted','public_offer',PUBLISHED_OFFER.version,user.id,{version:PUBLISHED_OFFER.version,source:'login_button',verificationMethod:'password',...(organizationId ? {organizationId} : {})},ipAddress);
+    if (input.role === 'inspection_org' && organizationId && verifiedVersion === user.passwordVersion) {
+      await this.consumeSupportAccess(userId,organizationId,session.id,user.passwordVersion);
+    }
     return result;
+  }
+
+  private async consumeSupportAccess(userId:string,organizationId:string,sessionId:string,passwordVersion:number) {
+    // Tickets can only be provisioned server-side. No client-controlled flag.
+    const key = 'support-next-login:' + userId;
+    const ticket = await this.prisma.technicalSetting.findUnique({where:{key}});
+    if (!ticket || ticket.updatedBy !== 'identity-support') return;
+    const value = ticket.value as Record<string,unknown> | null;
+    if (!value || value.organizationId !== organizationId || value.passwordVersion !== passwordVersion ||
+        typeof value.requestId !== 'string' || !value.requestId) return;
+    await this.prisma.$transaction(async tx => {
+      const now = new Date();
+      if (ticket.updatedAt > now || now.getTime()-ticket.updatedAt.getTime() >= 900000) return;
+      const used = await tx.technicalSetting.deleteMany({where:{key,updatedAt:ticket.updatedAt,
+        updatedBy:'identity-support',value:{equals:ticket.value!}}});
+      if (used.count !== 1) return;
+      const updated = await tx.session.updateMany({where:{id:sessionId,userId,revokedAt:null,
+        expiresAt:{gt:now},createdAt:{gte:ticket.updatedAt},identityVerifiedAt:null,
+        user:{passwordVersion,isBlocked:false,mustChangePassword:false,memberships:{some:{
+          organizationId,role:{in:['inspection_org','inspector']},organization:{status:'active'}}}}},
+        data:{identityVerifiedAt:now}});
+      if (updated.count !== 1) throw new UnauthorizedException('Повторите вход');
+      await tx.auditLog.create({data:{action:'inspector.identity.support_session_grant',
+        entity:'session',entityId:sessionId,metadata:{requestId:value.requestId as string,userId,
+        source:'administrator-confirmed',biometricVerification:false}}});
+    });
   }
 
   async refresh(refreshToken:string,ipAddress?:string) {

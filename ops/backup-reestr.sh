@@ -26,7 +26,21 @@ install -d -m 0700 "$BACKUP_DIR"
 target="$BACKUP_DIR/$timestamp"
 mkdir -p "$target"
 
-pg_dump "${DATABASE_URL%%\?*}" --format=custom --no-owner --no-acl --file "$target/postgres.dump"
+if ! pg_dump "${DATABASE_URL%%\?*}" --format=custom --no-owner --no-acl --file "$target/postgres.dump"; then
+  # A database-only deployment checkpoint must include tables owned by other roles.
+  [[ "$BACKUP_SCOPE" == database && "$EUID" == 0 ]] || exit 1
+  export DATABASE_URL
+  read -r dbport dbname < <(python3 - <<'PYDB'
+import os,re,urllib.parse
+u=urllib.parse.urlsplit(os.environ['DATABASE_URL'])
+name=urllib.parse.unquote(u.path[1:])
+if u.hostname in ('localhost','127.0.0.1') and re.fullmatch('[A-Za-z0-9_]+',name):
+    print(u.port or 5432,name)
+PYDB
+  )
+  (cd / && runuser -u postgres -- pg_dump -h /var/run/postgresql -p "$dbport" -Fc --no-owner --no-acl -d "$dbname") > "$target/postgres.dump"
+fi
+pg_restore --list "$target/postgres.dump" >/dev/null
 
 storage_root="${LOCAL_STORAGE_PATH:-/opt/reestr/storage}"
 # A third full archive must not consume the application's operating reserve.
