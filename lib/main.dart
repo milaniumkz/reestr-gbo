@@ -3405,14 +3405,42 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         }
 
         if (kIsWeb) {
-          return pickLocalFile(
+          final file = await pickLocalFile(
             const ['jpg', 'jpeg', 'png', 'heic', 'webp'],
             camera: true,
             languageCode: languageCode,
             frameAspectRatio: frameAspectRatio,
             requireDocumentBounds: requireDocumentBounds,
             preserveFullFrame: labelContext,
+            workRecord: const {
+              'gas_work_record',
+              'cylinder_work_record',
+              'cylinder_work_record_2',
+            }.contains(photoType),
           );
+
+          if (file != null &&
+              draft != null &&
+              owner != null &&
+              _canRecover &&
+              currentUser?.id == owner &&
+              _localDraftId == draft) {
+            // Keep the original before allocating the preview or waiting on HTTP.
+            // Pending images still require explicit acceptance and moderation.
+            _pendingDraftPhotos[photoType] = file;
+            try {
+              await _recovery.stashPhoto(
+                owner,
+                draft,
+                photoType,
+                file.name,
+                file.bytes,
+              );
+            } catch (_) {
+              // Validation retries the local checkpoint after saving the form.
+            }
+          }
+          return file;
         }
         return Navigator.of(context).push<PickedLocalFile>(
           MaterialPageRoute(

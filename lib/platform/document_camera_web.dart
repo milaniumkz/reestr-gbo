@@ -1,3 +1,4 @@
+import 'encoded_image_dimensions.dart';
 // ignore_for_file: avoid_web_libraries_in_flutter, deprecated_member_use
 import '../l10n/kk_catalog.dart';
 import '../camera/document_bounds.dart';
@@ -12,6 +13,7 @@ Future<PickedLocalFile?> captureDocumentPhoto({
   double frameAspectRatio = 0.71,
   bool requireDocumentBounds = true,
   bool preserveFullFrame = false,
+  bool workRecord = false,
   String languageCode = 'ru',
 }) async {
   final devices = html.window.navigator.mediaDevices;
@@ -116,6 +118,10 @@ Future<PickedLocalFile?> captureDocumentPhoto({
     ).toUpperCase()
     ..style.cssText =
         'position:absolute;bottom:12px;left:12px;right:12px;text-align:center;color:white;font-size:16px';
+  if (workRecord) {
+    hint.text = translateKazakh('Снимите рабочую запись целиком', languageCode);
+    help.hidden = true;
+  }
   preview.children.addAll([video, frame, hint]);
   overlay.children.addAll([cameraControls, preview, controls]);
   final cancelSub = cancel.onClick.listen((_) {
@@ -239,7 +245,35 @@ Future<PickedLocalFile?> captureDocumentPhoto({
       refresh.disabled = true;
       phoneCamera.disabled = true;
       status.text = translateKazakh('Снимаем фото…', languageCode);
-      snapshot = await session.snapshot();
+      if (workRecord) {
+        // Pass the camera JPEG through without a full-size canvas or re-encoding.
+        html.Blob? original;
+        try {
+          original = await session.originalStill();
+        } catch (_) {
+          // Android browsers without working ImageCapture can use the live frame.
+        }
+        if (result.isCompleted) return;
+        if (original != null &&
+            original.type == 'image/jpeg' &&
+            original.size > 0 &&
+            original.size <= 12 * 1024 * 1024) {
+          final bytes = await _readCapturedPhoto(original);
+          if (result.isCompleted) return;
+          final size = encodedImageDimensions(bytes);
+          if (size != null && size.width * size.height <= 40000000) {
+            session.pause();
+            result.complete(
+              PickedLocalFile(
+                name: 'record-${DateTime.now().millisecondsSinceEpoch}.jpg',
+                bytes: bytes,
+              ),
+            );
+            return;
+          }
+        }
+      }
+      snapshot = await session.snapshot(videoOnly: workRecord);
       if (result.isCompleted) return;
       if (automatic && requireDocumentBounds) {
         final frozenBounds = checkFrame(snapshot);
@@ -399,7 +433,7 @@ Future<PickedLocalFile?> captureDocumentPhoto({
         : session.error == null
         ? ''
         : translateKazakh(session.error!, languageCode);
-    frame.hidden = !session.ready;
+    frame.hidden = workRecord || !session.ready;
     hint.hidden = !session.ready;
     if (!session.ready) {
       gate.reset();

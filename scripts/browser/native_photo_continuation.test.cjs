@@ -79,6 +79,11 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    await chooser.setFiles({name:'camera-'+n+'.jpg',mimeType:'image/jpeg',buffer:originals[n]});
    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
    await page.getByText('ПРЕДПРОСМОТР ФОТО',{exact:true}).waitFor();
+   const pendingOriginal=await page.evaluate(async({owner,id})=>{
+    const record=await window.ersiInspectionRecovery.read(owner,id);
+    return Array.from(record.pendingPhotos.at(-1).bytes);
+   },{owner,id});
+   assert.deepEqual(Buffer.from(pendingOriginal),originals[n],'original checkpointed before confirmation');
    await page.getByRole('button',{name:'ИСПОЛЬЗОВАТЬ ФОТО',exact:true}).click();
    if(n===0){
     await page.getByText(/Synthetic review rejection/i).first().waitFor();

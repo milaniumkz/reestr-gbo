@@ -6,7 +6,7 @@ const url = process.env.CAMERA_TEST_URL || 'http://127.0.0.1:8084/';
 
 async function installCameras(page, mode = 'normal', initial = ['back', 'usb']) {
   await page.addInitScript(({ mode, initial }) => {
-    if (mode === 'native-phone') Object.defineProperty(navigator,'userAgent',{value:'Android camera test'});
+    if (mode === 'native-phone' || mode.startsWith('still-record')) Object.defineProperty(navigator,'userAgent',{value:'Android camera test'});
     const devices = navigator.mediaDevices;
     const realEnumerate = devices.enumerateDevices.bind(devices);
     const state = window.cameraTest = {
@@ -31,7 +31,7 @@ async function installCameras(page, mode = 'normal', initial = ['back', 'usb']) 
       async getPhotoCapabilities() { return {imageWidth:{max:4096},imageHeight:{max:3072}}; }
       async takePhoto(settings) {
         state.photos.push({id:this.track.getSettings().deviceId,settings});
-        if (mode === 'still-fails') throw new DOMException('Unsupported','NotSupportedError');
+        if (mode === 'still-fails' || mode === 'still-record-fails') throw new DOMException('Unsupported','NotSupportedError');
         if (mode === 'still-delayed') await new Promise(resolve=>state.resolvePhoto=resolve);
         const canvas=document.createElement('canvas');canvas.width=4096;canvas.height=3072;
         const ctx=canvas.getContext('2d');ctx.fillStyle='#19d14c';ctx.fillRect(0,0,4096,3072);
@@ -97,6 +97,19 @@ async function stopped(page) {
     await page.goto(url + query);
     await page.getByRole('button', { name: 'Launch camera' }).click();
     return page;
+  }
+  for(const mode of ['still-record','still-record-fails']){
+    const record=await fixture({mode,query:'?native=true&record=true'});
+    await waitReady(record);
+    const start=record.url();
+    await record.getByRole('button',{name:'СДЕЛАТЬ ФОТО',exact:true}).click();
+    await record.waitForFunction(()=>document.querySelector('#photo')?.naturalWidth>0);
+    assert.equal(record.url(),start);
+    assert.equal(await record.locator('#photo').evaluate(i=>i.naturalWidth),mode==='still-record'?4096:1280);
+    assert.equal(await record.evaluate(()=>window.cameraTest.photos.length),1);
+    if(mode==='still-record')assert.equal(await record.evaluate(()=>window.cameraTest.jpegEncodes.length),0);
+    await stopped(record);await record.close();
+    console.log('PASS Android work record stays in browser:',mode);
   }
   // The production mobile entry point goes straight to the OS camera, with no web stream.
   let nativePage=await context.newPage();lastPage=nativePage;
