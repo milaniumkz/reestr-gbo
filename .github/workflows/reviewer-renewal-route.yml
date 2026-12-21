@@ -1,0 +1,80 @@
+name: Keep isolated reviewer HTTPS renewable
+on:
+  push:
+    tags: [ersi-reviewer-renewal-route-20261221]
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Preserve ACME webroot for the independent HTTPS hostname
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" 'bash -s' <<'SH'
+          set -euo pipefail
+          host=review.89-207-255-42.sslip.io
+          config=/etc/nginx/sites-available/ersi-reviewer-sslip.conf
+          grep -Fq "server_name $host;" "$config"
+          grep -Fq "ssl_certificate /etc/letsencrypt/live/$host/fullchain.pem;" "$config"
+          ! grep -Fq 'listen 80' "$config"
+          curl -fsS -o /dev/null --max-time 5 "https://$host/"
+          original="$(mktemp /tmp/ersi-reviewer-renewal.XXXXXXXXXX)"
+          cp -p "$config" "$original"
+          marker="$(mktemp /var/www/letsencrypt/.well-known/acme-challenge/ersi-reviewer-probe.XXXXXXXXXX)"
+          cleanup() {
+            rc=$?
+            if ((rc)); then
+              install -m0644 "$original" "$config"
+              if nginx -t >/dev/null 2>&1; then systemctl reload nginx; fi
+            fi
+            rm -f -- "$original" "$marker"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          printf '%s\n' er-si-reviewer-probe >"$marker"
+          chmod 0644 "$marker"
+          cat >>"$config" <<'NGINX'
+
+          server {
+              listen 80;
+              server_name review.89-207-255-42.sslip.io;
+              location ^~ /.well-known/acme-challenge/ {
+                  root /var/www/letsencrypt;
+                  default_type text/plain;
+                  try_files $uri =404;
+              }
+              location / {
+                  return 308 https://review.89-207-255-42.sslip.io$request_uri;
+              }
+          }
+          NGINX
+          nginx -t
+          systemctl reload nginx
+          ok=0
+          for n in {1..10}; do
+            actual="$(curl -fsS --max-time 4 "http://$host/.well-known/acme-challenge/${marker##*/}" || true)"
+            if [[ "$actual" == er-si-reviewer-probe ]]; then ok=1; break; fi
+            sleep 1
+          done
+          ((ok))
+          curl -fsS -o /dev/null --max-time 5 "https://$host/"
+          curl -fsS -o /dev/null --max-time 5 https://ersigbo.kz/api/v1/health
+          echo 'Exact reviewer renewal challenge path verified; working API unchanged.'
+          SH
