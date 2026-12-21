@@ -1,0 +1,59 @@
+import { request } from 'node:http';
+import { AddressInfo } from 'node:net';
+import bcrypt from 'bcryptjs';
+import { reviewerPreview } from './reviewer-preview';
+
+describe('external reviewer boundary behind HTTPS', () => {
+  it('uses its own session for three views, forbids all product changes, and closes on durable disable', async () => {
+    let enabled=true;
+    let now=new Date('2026-12-21T00:00:00Z');
+    const hostname='review.example.test', origin='https://'+hostname;
+    const loginData={username:'synthetic-reviewer',password:'fixture-passphrase-only'};
+    const load=jest.fn(async()=>({title:'Synthetic',rows:[['Fixture','Read only']] as const}));
+    const app=reviewerPreview({origin,...loginData,passwordHash:await bcrypt.hash(loginData.password,12),
+      accountEnds:null,external:{enabled:()=>enabled},now:()=>now,load});
+    await new Promise<void>(done=>app.server.listen(0,'127.0.0.1',done));
+    let cookie='';
+    function call(method:string,path:string, payload?: unknown, caller=origin,
+      host=hostname):Promise<{status:number,cookie:string}> {
+      return new Promise((resolve,reject)=>{
+        const req=request({host:'127.0.0.1',port:(app.server.address() as AddressInfo).port,
+          path,method,headers:{host,origin:caller,cookie,'content-type':'application/json'}},res=>{
+            res.resume();
+            res.once('end',()=>resolve({status:res.statusCode!,cookie:res.headers['set-cookie']?.[0] || ''}));
+          });
+        req.on('error',reject);
+        req.end(payload===undefined ? undefined : JSON.stringify(payload));
+      });
+    }
+    try {
+      expect((await call('POST','/session',loginData,'https://other.example.test')).status).toBe(403);
+      expect((await call('POST','/session',loginData,origin,'wrong.example.test')).status).toBe(421);
+      expect((await call('GET','/review/admin/dashboard')).status).toBe(401);
+      const login=await call('POST','/session',loginData);
+      expect(login.status).toBe(200);
+      expect(login.cookie).toMatch(/^__Host-ersi_review=.*; HttpOnly; SameSite=Strict; Path=\/; Secure; Max-Age=1800/);
+      cookie=login.cookie.split(';')[0];
+      for (const [mode,res] of [['admin','organization-summary'],['inspector','inspection-summary'],['control','registry-summary']]) {
+        const path='/review/'+mode+'/'+res;
+        expect((await call('GET',path+'?page=2')).status).toBe(200);
+        expect(load).toHaveBeenLastCalledWith(mode,res,2);
+        for(const method of ['POST','PUT','PATCH','DELETE','HEAD']) expect((await call(method,path)).status).toBe(403);
+      }
+      expect((await call('POST','/api/v1/inspections')).status).toBe(404);
+      expect(load).toHaveBeenCalledTimes(3);
+      expect((await call('GET','/session-status')).status).toBe(200);
+      now=new Date(now.getTime()+31*60_000);
+      expect((await call('GET','/review/admin/dashboard')).status).toBe(401);
+      const next=await call('POST','/session',loginData);
+      expect(next.status).toBe(200);
+      cookie=next.cookie.split(';')[0];
+      enabled=false;
+      expect((await call('GET','/session-status')).status).toBe(401);
+      expect((await call('GET','/review/admin/dashboard')).status).toBe(401);
+      expect((await call('POST','/session',loginData)).status).toBe(401);
+    } finally {
+      await new Promise<void>((done,fail)=>app.server.close(e=>e?fail(e):done()));
+    }
+  });
+});

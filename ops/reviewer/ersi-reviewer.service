@@ -1,0 +1,32 @@
+[Unit]
+Description=ERSI isolated read-only review cabinet
+After=network.target
+
+[Service]
+Type=simple
+User=ersi-reviewer
+Group=ersi-reviewer
+WorkingDirectory=/opt/ersi-reviewer/backend
+Environment=NODE_ENV=production
+Environment=REVIEWER_ENABLED_FILE=/etc/ersi-reviewer/enabled
+Environment=REVIEWER_PORT=18327
+EnvironmentFile=/etc/ersi-reviewer/runtime.env
+ExecStart=/usr/bin/node /opt/ersi-reviewer/backend/scripts/reviewer-external.cjs
+Restart=on-failure
+RestartSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/opt/reestr/app -/opt/reestr/storage -/opt/reestr/backup -/opt/reestr/backups
+UMask=0077
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

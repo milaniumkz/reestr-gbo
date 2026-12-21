@@ -1,0 +1,48 @@
+name: ERSI reviewer preflight (read-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Check standalone deployment prerequisites without changing production
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          test -n "$KNOWN_HOSTS"
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
+          set -eu
+          case "$(uname -m)" in x86_64|aarch64) printf 'Supported architecture\n';; *) printf 'Unsupported architecture\n'; exit 1;; esac
+          command -v systemctl >/dev/null
+          command -v nginx >/dev/null
+          command -v psql >/dev/null
+          command -v node >/dev/null
+          systemctl is-active --quiet reestr-backend
+          systemctl is-active --quiet nginx
+          curl -fsS --max-time 5 http://127.0.0.1:3000/api/v1/health >/dev/null
+          if ss -H -lnt 'sport = :18327' | grep -q .; then echo 'Reviewer port occupied'; exit 1; fi
+          if test -d /etc/ersi-reviewer || test -d /opt/ersi-reviewer; then echo 'Reviewer files already present; inspect before replacing'; exit 1; fi
+          echo 'Product healthy; standalone port free; no production configuration changed.'
+          REMOTE
+          if getent ahostsv4 review.ersigbo.kz >/dev/null; then
+            printf 'Reviewer DNS resolves; destination and certificate must still be verified.\n'
+          else
+            printf 'Reviewer DNS not configured. Do not issue an account yet.\n'
+          fi
