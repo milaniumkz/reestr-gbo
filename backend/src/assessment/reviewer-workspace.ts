@@ -36,6 +36,7 @@ export const reviewerWorkspaceHtml = `<!doctype html><html lang="ru"><head><meta
 <script src="/workspace.js" defer></script></body></html>`;
 export const reviewerWorkspaceCss = `
 :root{--green:#007a4d;--dark:#003c2b;--mint:#eff7f3;--line:#ddebe5;--text:#173a30;--muted:#546f62;--card:#fff}*{box-sizing:border-box}html,body{min-width:300px}body{margin:0;background:var(--mint);color:var(--text);font:15px Arial,Helvetica,sans-serif}[hidden]{display:none!important}button,input,select{font:inherit}button{cursor:pointer}button:disabled{cursor:not-allowed;opacity:.5}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #52ac88;outline-offset:2px}.shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}.sidebar{padding:24px 17px;background:var(--dark);color:#fff}.brand{font-weight:800;font-size:22px;margin-bottom:18px}.role-title{font-size:12px;color:#b7d6c8;text-transform:uppercase;letter-spacing:.05em;margin:12px 0 8px}.sections-title{margin-top:22px}.sidebar nav{display:grid;gap:4px}.sidebar button{border:0;color:white;border-radius:8px;text-align:left;background:rgba(255,255,255,.08);font-weight:600;padding:9px 10px}.sidebar button[aria-current=true]{background:#fff;color:var(--dark)}.sidebar .exit{margin-top:20px;background:transparent;border:1px solid #9dc9b6}.content{width:100%;max-width:1450px;margin:auto;align-self:start;padding:25px 28px}.top{display:flex;gap:10px;justify-content:space-between;align-items:flex-end;margin-bottom:18px}.top p{margin:0 0 6px;color:var(--muted);font-size:13px}.top h1,.login-panel h1{font-size:clamp(25px,4vw,34px);margin:0}.readonly{white-space:nowrap;background:#e3f0e9;padding:7px 11px;border:1px solid #c4e0d1;border-radius:18px;font-size:12px;font-weight:700}.primary,.secondary{display:inline-block;text-decoration:none;border-radius:9px;padding:10px 13px;font-weight:700;border:1px solid var(--line);background:white;color:var(--green)}.primary{background:var(--green);border-color:var(--green);color:white}.filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;background:white;padding:13px 15px;border:1px solid var(--line);border-radius:12px}.filters label,.login-panel label{display:grid;gap:6px;font-size:13px;font-weight:700}input,select{min-height:38px;border:1px solid #cedfd5;border-radius:8px;padding:8px 10px;background:white;color:var(--text)}.filters input{width:min(210px,100%)}.table-wrap,.detail,.empty,.stat{border:1px solid var(--line);border-radius:12px;background:white}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:13px 14px;border-bottom:1px solid var(--line);vertical-align:middle}th{background:#f8fbf9;color:var(--muted);font-weight:700;font-size:12px}td{font-size:14px}tbody tr:last-child td{border-bottom:0}.badge{display:inline-block;border-radius:15px;padding:4px 9px;background:#edf3ee;font-size:12px;color:#285745}.badge[data-status=approved],.badge[data-status=active]{background:#e0f4e8}.badge[data-status=rejected],.badge[data-status=revoked]{background:#fcebea;color:#8a3935}.detail,.empty,.stat{padding:18px 20px}.detail h2{margin:5px 0 12px}.detail-actions,.paging{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.detail dl{display:grid;grid-template-columns:minmax(140px,1fr) 1fr;gap:10px 15px;padding:10px 0;margin:0}.detail dt{color:var(--muted)}.detail dd{margin:0;font-weight:600}.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}.stat strong{display:block;margin:8px 0 0;font-size:25px}.foot,#notice{font-size:13px;color:var(--muted)}#notice:empty,#login-error:empty{display:none}.login-screen{min-height:100dvh;display:grid;place-items:center;padding:18px;background:linear-gradient(135deg,#003c2b 0 42%,#eff7f3 42% 100%)}.login-panel{width:min(100%,440px);border:1px solid var(--line);border-radius:18px;background:white;padding:26px 32px;box-shadow:0 12px 50px #003c2b35}.login-panel .brand{color:var(--green)}.login-panel label{margin:12px 0}.login-panel .primary{width:100%;margin-top:8px}
+.document-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:10px 0}.document-tile{margin:0;border:1px solid var(--line);border-radius:10px;background:#f8fbf9;overflow:hidden;min-width:0}.document-tile a{display:block;text-decoration:none;color:var(--green);font-weight:700}.document-tile img{width:100%;height:180px;object-fit:contain;background:#edf5ef;display:block}.document-tile figcaption{padding:10px 12px}.document-tile a:focus-visible{outline:3px solid #52ac88;outline-offset:-4px}.document-pager{margin:10px 0}
 @media(max-width:760px){.shell{grid-template-columns:1fr}.sidebar{padding:12px}.sidebar .brand{margin-bottom:6px}.sidebar #roles,.sidebar #sections{display:flex;overflow:auto;gap:5px}.sidebar nav button{white-space:nowrap}.sections-title,.sidebar .exit{margin-top:9px}.content{padding:14px 12px}.top{align-items:flex-start}.readonly{padding:5px 7px}.filters label{flex:1 1 140px}.filters input,.filters select{width:100%}th,td{padding:9px 8px}.detail{padding:13px 15px}}
 `;
 export const reviewerWorkspaceJs = 'const MENU='+JSON.stringify(workspaceMenu)+';\n'+String.raw`
@@ -94,16 +95,52 @@ function drawDetail(row){
   const dl=el('dl');for(const [a,b] of row.details||[]){if(certificate&&a==='Оригинал, QR и номер')continue;dl.append(el('dt',a),el('dd',b));}box.append(dl);
   if(certificate){
     const n=revision,docs=el('section');docs.append(el('h3','Выданное свидетельство'));
-    const list=el('div','Проверяю наличие сохранённых файлов…','detail-actions');docs.append(list);box.append(docs);
-    get('/issued-documents/'+row.ref,{},pending?.signal).then(data=>{
-      if(n!==revision||document.visibilityState==='hidden')return;
-      list.replaceChildren();
-      if(!data.documents.length){list.append(el('p','В реестре нет сохранённого файла выданного свидетельства, доступного для просмотра.'));return;}
-      for(const file of data.documents){
-        if(!/^[a-f0-9]{32}$/.test(file.ref))continue;
-        const link=el('a',file.label,'secondary');link.href='/issued-documents/'+row.ref+'/'+file.ref;link.target='_blank';link.rel='noopener noreferrer';list.append(link);
+    const list=el('div',undefined,'document-gallery'), pager=el('div',undefined,'document-pager');
+    docs.append(list,pager);box.append(docs);
+    let page=0,first=true;
+    async function thumbnails(queue){
+      for(const job of queue){
+        if(n!==revision||document.hidden) return;
+        await new Promise(done=>{
+          let timeout;
+          const finish=()=>{clearTimeout(timeout);job.img.onload=null;job.img.onerror=null;done();};
+          job.img.onload=finish;
+          job.img.onerror=()=>{job.img.remove();finish();};
+          timeout=setTimeout(()=>{job.img.removeAttribute('src');job.img.remove();finish();},9500);
+          job.img.src=job.href;
+        });
       }
-    }).catch(()=>{if(n===revision)list.textContent='Файлы свидетельств временно недоступны.';});
+    }
+    async function gallery(){
+      if(n!==revision)return;
+      pager.replaceChildren(el('span','Загружаю файлы…'));
+      try{
+        const data=await get('/issued-documents/'+row.ref+'?page='+page,{},pending?.signal);
+        if(n!==revision||document.hidden)return;
+        list.querySelector('.gallery-empty')?.remove();
+        const queue=[];
+        for(const file of data.documents){
+          if(!/^[a-f0-9]{32}$/.test(file.ref))continue;
+          const href='/issued-documents/'+row.ref+'/'+file.ref;
+          const tile=el('figure',undefined,'document-tile'),link=el('a');
+          link.href=href;link.target='_blank';link.rel='noopener noreferrer';
+          if(['image/jpeg','image/png','image/webp','image/gif'].includes(file.mime)){
+            const img=el('img');img.alt=file.label;img.decoding='async';img.referrerPolicy='no-referrer';
+            link.append(img);queue.push({img,href});
+          }
+          link.append(el('figcaption',file.label));tile.append(link);list.append(tile);
+        }
+        if(first&&!list.children.length&&!data.more)list.append(el('p','В реестре нет сохранённого файла выданного свидетельства, доступного для просмотра.','gallery-empty'));
+        first=false;pager.replaceChildren();
+        // Begin loading this page sequentially to keep document streams bounded.
+        await thumbnails(queue);
+        if(n!==revision||document.hidden)return;
+        if(data.more)pager.append(button('Показать ещё файлы',()=>{page++;gallery();}));
+      }catch{
+        if(n===revision)pager.replaceChildren(el('span','Файлы временно недоступны.'),button('Повторить',gallery));
+      }
+    }
+    gallery();
   }
   const actions=el('div',undefined,'detail-actions');actions.append(button('К списку',()=>jump({item:''})));
   if(related.includes(state.section)&&row.org){

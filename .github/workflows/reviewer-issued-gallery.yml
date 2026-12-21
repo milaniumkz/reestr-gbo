@@ -1,0 +1,87 @@
+name: Show all approved certificate scans in the reviewer gallery
+on:
+  push:
+    tags: [ersi-reviewer-issued-gallery-20261221]
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Compile and verify with disposable database
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run prisma:generate
+          npm run build
+          npx tsc --noEmit -p tsconfig.json
+          npx jest --runInBand src/assessment
+          PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb -print | sort -V | tail -1)")"
+          test -x "$PG_BIN/initdb"
+          PG_BIN="$PG_BIN" bash scripts/assessment/reviewer-issued-smoke.sh
+      - name: Package only the projected reviewer change
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          python3 - "$d/replace-issued-view.sql" <<'PYCODE'
+          import sys
+          from pathlib import Path
+          body=Path('backend/scripts/assessment/reviewer-issued-media.sql').read_text().split('CREATE VIEW ersi_review.issued_media_v3',1)[1].split('\nREVOKE ALL ON ersi_review.issued_media_v3',1)[0]
+          assert body.rstrip().endswith(';') and 'COALESCE(NULLIF(p.checksum' in body
+          Path(sys.argv[1]).write_text("BEGIN;\nSET LOCAL lock_timeout='2s';\nSET LOCAL statement_timeout='8s';\nCREATE OR REPLACE VIEW ersi_review.issued_media_v3"+body+"\nCOMMIT;\n")
+          PYCODE
+          tar -czf "$RUNNER_TEMP/bundle.tar.gz" -C backend/dist/src/assessment reviewer-preview.js reviewer-workspace.js reviewer-issued-media.js -C "$GITHUB_WORKSPACE/backend/scripts" reviewer-external.cjs -C "$d" replace-issued-view.sql
+          (cd "$RUNNER_TEMP" && sha256sum bundle.tar.gz >bundle.tar.gz.sha256)
+          bash -n ops/reviewer/update-issued-gallery.sh
+          cp ops/reviewer/update-issued-gallery.sh "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewer-issued-gallery
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/bundle.tar.gz
+            ${{ runner.temp }}/bundle.tar.gz.sha256
+            ${{ runner.temp }}/update-issued-gallery.sh
+  install:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewer-issued-gallery
+          path: ${{ runner.temp }}/reviewer
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Update only the independent reviewer service
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          s="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+          d="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$s" 'umask 077; mktemp -d /tmp/ersi-issued-gallery.XXXXXXXXXX')"
+          [[ "$d" =~ ^/tmp/ersi-issued-gallery\.[A-Za-z0-9]{10}$ ]]
+          trap 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "rm -rf -- $d" </dev/null' EXIT
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes "$RUNNER_TEMP"/reviewer/{bundle.tar.gz,bundle.tar.gz.sha256,update-issued-gallery.sh} "$s:$d/"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "bash $d/update-issued-gallery.sh $d $GITHUB_SHA"

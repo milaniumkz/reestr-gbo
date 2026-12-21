@@ -52,12 +52,12 @@ async function main() {
     external:{enabled},
     audit:record=>console.info(JSON.stringify(record)),
     issuedStorageRoot: '/opt/reestr/storage/'+bucket,
-    async issuedDocuments(certRef,mediaRef) {
+    async issuedDocuments(certRef,mediaRef,page) {
       return client.$queryRaw`
         SELECT media_ref,kind,object_key,mime,size_bytes FROM ersi_review.issued_media_v3
         WHERE cert_ref=${certRef} AND (${mediaRef}='' OR media_ref=${mediaRef})
           AND bucket=${process.env.REVIEWER_ISSUED_BUCKET}
-        ORDER BY kind,media_ref LIMIT 3`;
+        ORDER BY kind,media_ref LIMIT 13 OFFSET ${page*12}`;
     },
     async workspace(q) {
       const {dataset,statuses}=route(q.section);

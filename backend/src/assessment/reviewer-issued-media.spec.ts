@@ -12,6 +12,8 @@ describe('issued certificate media guard',()=>{
     expect(publicIssuedMedia(pdf)).toEqual({ref,label:'Выданное свидетельство (PDF)',mime:'application/pdf'});
     expect(issuedMediaPath.test('/issued-documents/'+ref+'/'+ref)).toBe(true);
     expect(issuedMediaPath.test('/issued-documents/'+ref+'?key=certificates')).toBe(false);
+    expect(issuedMediaPath.exec('/issued-documents/'+ref+'?page=2')?.[3]).toBe('2');
+    expect(issuedMediaPath.test('/issued-documents/'+ref+'/'+ref+'?page=2')).toBe(false);
   });
   it('opens a bounded real PDF and rejects symlinks and forged MIME',async()=>{
     const root=await mkdtemp(join(tmpdir(),'ersi-issued-test-'));

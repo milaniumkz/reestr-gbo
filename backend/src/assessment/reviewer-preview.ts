@@ -130,7 +130,7 @@ document.getElementById('exit').onclick=async()=>{
 
 type AuditEntry = { time: string; event: 'sign-in' | 'sign-out' | 'read' | 'revoke'; status: number };
 type PublicOptions = { enabled: () => boolean };
-type Options = { issuedStorageRoot?: string; issuedDocuments?: (certRef: string, mediaRef: string) => Promise<IssuedMedia[]>; workspace?: (query: WorkspaceQuery) => Promise<unknown>; external?: PublicOptions; tls?: { key: Buffer; cert: Buffer }; audit?: (entry: AuditEntry) => void; username: string; passwordHash: string; accountEnds: Date | null; origin: string; now?: () => Date; load?: (view: string, resource: string, page: number) => Promise<ReviewerScreen | undefined> };
+type Options = { issuedStorageRoot?: string; issuedDocuments?: (certRef: string, mediaRef: string, page: number) => Promise<IssuedMedia[]>; workspace?: (query: WorkspaceQuery) => Promise<unknown>; external?: PublicOptions; tls?: { key: Buffer; cert: Buffer }; audit?: (entry: AuditEntry) => void; username: string; passwordHash: string; accountEnds: Date | null; origin: string; now?: () => Date; load?: (view: string, resource: string, page: number) => Promise<ReviewerScreen | undefined> };
 const sessionSecret = (value: string) => createHash('sha256').update(value).digest('hex');
 async function boundedBody(req: IncomingMessage) {
   const parts: Buffer[] = [];
@@ -183,7 +183,7 @@ export function reviewerPreview(opts: Options) {
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const reply = (code:number,data:unknown,type='application/json') => {
       if (event) audit(event, code);
       res.writeHead(code,{'Content-Type':type});
@@ -240,11 +240,12 @@ export function reviewerPreview(opts: Options) {
         const session=sessions.get(digest)??null;
         if (!session) return denied(401);
         if (!canReadAssessment(session,req.method??'','control','dashboard',date)) return denied(403);
+        const page=Number(path[3]??0);
         let rows:IssuedMedia[];
-        try {rows=(await opts.issuedDocuments(path[1],path[2]??'')).filter(allowedIssuedMedia);} catch {return denied(503);}
+        try {rows=await opts.issuedDocuments(path[1],path[2]??'',page);} catch {return denied(503);}
         if (!accountActive() || !canReadAssessment(sessions.get(digest)??null,'GET','control','dashboard',now())) return denied(401);
-        if (!path[2]) return reply(200,{documents:rows.map(publicIssuedMedia)});
-        const row=rows.find(x=>x.media_ref===path[2]);
+        if (!path[2]) return reply(200,{documents:rows.slice(0,12).filter(allowedIssuedMedia).map(publicIssuedMedia),more:rows.length>12&&page<9999});
+        const row=rows.find(x=>x.media_ref===path[2]&&allowedIssuedMedia(x));
         if(!row||!opts.issuedStorageRoot) return denied(404);
         if(activeFiles>=2) return denied(429);
         activeFiles++;
@@ -258,7 +259,7 @@ export function reviewerPreview(opts: Options) {
         const deadline=setTimeout(()=>res.destroy(),45000);
         res.once('close',()=>{clearInterval(guard);clearTimeout(deadline);stream.destroy();activeFiles--;});
         stream.on('error',()=>res.destroy());
-        const ext=row.mime==='application/pdf'?'pdf':row.mime==='image/jpeg'?'jpg':row.mime==='image/png'?'png':'webp';
+        const ext=row.mime==='application/pdf'?'pdf':row.mime==='image/jpeg'?'jpg':row.mime==='image/png'?'png':row.mime==='image/gif'?'gif':'webp';
         if(event) audit(event,200);
         res.writeHead(200,{'Content-Type':row.mime,'Content-Length':row.size_bytes,
           'Content-Disposition':'inline; filename="ersigbo-certificate.'+ext+'"','Cross-Origin-Resource-Policy':'same-origin'});
