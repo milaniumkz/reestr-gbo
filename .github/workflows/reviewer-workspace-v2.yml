@@ -1,7 +1,7 @@
 name: Release detailed read-only ERSI workspaces
 on:
   push:
-    tags: [ersi-reviewer-workspace-v2-20261221]
+    tags: [ersi-reviewer-workspace-v2-20261221-retry]
 permissions:
   contents: read
 concurrency:

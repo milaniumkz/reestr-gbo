@@ -42,6 +42,8 @@ SQL
 "$psql" -Xq -f reviewer-workspace-v2.sql
 "$psql" -Xq -v ON_ERROR_STOP=1 -c 'ALTER ROLE ersi_reviewer_reader LOGIN'
 read_db(){ PGUSER=ersi_reviewer_reader "$psql" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
+test "$(read_db 'SHOW jit')" = off
+printf '%s\n' 'Verifying the anonymized data projection'
 all="$(read_db 'SELECT row_to_json(t)::text FROM ersi_review.workspace_v2 AS t')"
 ! printf '%s\n' "$all" | grep -Ei 'PRIVATE_|203[.]0[.]113[.]1|private[.]example'
 for dataset in dashboard organizations authorities inspections certificates users checks equipment laws banners imports notifications audit blocks; do

@@ -127,6 +127,8 @@ UNION ALL SELECT m.dataset,left(encode(sha256(convert_to(s.salt||':metric:'||m.d
   FROM measurements m CROSS JOIN salt s;
 REVOKE ALL ON ersi_review.workspace_v2 FROM PUBLIC;
 GRANT SELECT ON ersi_review.workspace_v2 TO ersi_reviewer_reader;
+-- Avoid compilation overhead on the small, bounded read queries; no global setting changes.
+ALTER ROLE ersi_reviewer_reader SET jit=off;
 DO $$ BEGIN
   IF has_table_privilege('ersi_reviewer_reader','ersi_review.workspace_secret_v2','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
      OR has_table_privilege('ersi_reviewer_reader','ersi_review.workspace_v2','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
