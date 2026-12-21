@@ -41,11 +41,14 @@ function backup(){
  const fs=require('node:fs'),{spawnSync}=require('node:child_process');
  const disk=fs.statfsSync('/opt/reestr');
  if(Number(disk.bavail)*Number(disk.bsize)<256*1024*1024)return 'DISK_RESERVE_LOW';
- const result=spawnSync('/bin/bash',['/opt/reestr/app/ops/backup-reestr.sh'],{env:{...process.env,APP_DIR:'/opt/reestr/app',BACKUP_SCOPE:'database'},encoding:'utf8',timeout:120000,stdio:['ignore','pipe','pipe']});
+ const dotenv=require('/opt/reestr/app/backend/node_modules/dotenv');
+ const url=new URL(dotenv.parse(fs.readFileSync('/opt/reestr/app/backend/.env')).DATABASE_URL);
+ const dir=fs.mkdtempSync('/opt/reestr/backups/session-checkpoint-');
+ const file=dir+'/postgres.dump';
+ const env={...process.env,PGHOST:url.hostname,PGPORT:url.port||'5432',PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password),PGDATABASE:decodeURIComponent(url.pathname.slice(1))};
+ const result=spawnSync('pg_dump',['--format=custom','--no-owner','--no-acl','--file',file],{env,timeout:120000,stdio:'ignore'});
  if(result.status!==0)return 'BACKUP_FAILED';
- const match=(result.stdout||'').match(/Backup completed: (\/opt\/reestr\/backups\/\d{8}T\d{6}Z)\s*$/);
- if(!match)return 'BACKUP_FAILED';
- const checked=spawnSync('pg_restore',['--list',match[1]+'/postgres.dump'],{timeout:30000,stdio:['ignore','ignore','pipe']});
+ const checked=spawnSync('pg_restore',['--list',file],{timeout:30000,stdio:'ignore'});
  return checked.status===0?'BACKUP_VERIFIED':'BACKUP_FAILED';
 }
 async function run(){
