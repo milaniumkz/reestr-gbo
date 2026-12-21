@@ -1,0 +1,44 @@
+name: Activate isolated ERSI reviewer cabinet
+on:
+  push:
+    tags: [ersi-reviewer-activate-20261221]
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  activate:
+    if: github.ref == 'refs/tags/ersi-reviewer-activate-20261221'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Configure only separate reviewer service, masked read-only role and TLS
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          REVIEWER_LOGIN: ${{ secrets.ERSI_REVIEWER_LOGIN }}
+          REVIEWER_HASH: ${{ secrets.ERSI_REVIEWER_PASSWORD_HASH }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          test -n "$REVIEWER_LOGIN"
+          test -n "$REVIEWER_HASH"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          bash -n ops/reviewer/activate-isolated.sh
+          s="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+          d="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$s" 'umask 077; mktemp -d /tmp/ersi-reviewer-activation.XXXXXXXXXX')"
+          [[ "$d" =~ ^/tmp/ersi-reviewer-activation\.[a-zA-Z0-9]{10}$ ]]
+          trap 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "rm -rf -- $d" </dev/null' EXIT
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes ops/reviewer/activate-isolated.sh "$s:$d/"
+          printf '%s\n%s\n' "$REVIEWER_LOGIN" "$REVIEWER_HASH" | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "bash $d/activate-isolated.sh"
