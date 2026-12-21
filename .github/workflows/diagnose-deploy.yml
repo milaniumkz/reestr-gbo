@@ -29,7 +29,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/identity-ssh"
           printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/identity-ssh/known_hosts"
           if ! ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/identity-ssh/known_hosts" -o ConnectTimeout=20 -- "$DEPLOY_USER@$DEPLOY_HOST" 'node -' < ops/identity-5425-once.cjs > "$RUNNER_TEMP/identity-observed.ndjson" 2> "$RUNNER_TEMP/identity-ssh/private-stderr"; then
-            echo 'One-session access operation failed; unvalidated output withheld.' >&2
+            node ops/identity-5425-once.cjs --validate < "$RUNNER_TEMP/identity-observed.ndjson" | grep -oE 'NO_ACTIVE_SESSION|ACCOUNT_NOT_ELIGIBLE|REFERENCE_ABSENT|GRANT_ALREADY_USED' || echo 'Operation incomplete'
             exit 1
           fi
           node ops/identity-5425-once.cjs --validate < "$RUNNER_TEMP/identity-observed.ndjson" > "$RUNNER_TEMP/identity-safe.ndjson"
