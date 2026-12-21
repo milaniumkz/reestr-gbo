@@ -73,15 +73,27 @@ organizations AS (
   FROM public."Certificate" c JOIN organizations o ON o.id=c."organizationId"
     JOIN public."Inspection" i ON i.id=c."inspectionId" AND i."organizationId"=c."organizationId" CROSS JOIN salt s
 ), catalog AS (
-  SELECT 'banners'::text AS dataset,b.id, 'Баннер'::text AS label,
+  SELECT 'banners'::text AS dataset,b.id,
+    CASE WHEN b."isActive" AND (b."startsAt" IS NULL OR b."startsAt"<=now())
+      AND (b."endsAt" IS NULL OR b."endsAt">=now()) AND char_length(btrim(b.title)) BETWEEN 1 AND 240
+      AND b.title !~* '(@|https?://|[+]?[78][[:space:]()-]*[0-9]{3}[[:space:]()-]*[0-9]{3}[[:space:]()-]*[0-9]{2}[[:space:]()-]*[0-9]{2}|[0-9]{12})'
+      THEN btrim(b.title) ELSE 'Баннер' END AS label,
     CASE WHEN b."isActive" THEN 'enabled' ELSE 'disabled' END AS status,
     CASE WHEN b."startsAt">now() THEN 'Запланирован'
       WHEN b."endsAt"<now() THEN 'Период закончился' ELSE 'Показ по расписанию' END AS summary,b."createdAt"
     FROM public."Banner" b
-  UNION ALL SELECT 'equipment',e.id, 'Позиция оборудования',CASE WHEN e."isActive" THEN 'enabled' ELSE 'disabled' END,
+  UNION ALL SELECT 'equipment',e.id,
+    CASE WHEN e.type IN ('reducer','control_unit','cylinder_manufacturer') AND char_length(btrim(e.name)) BETWEEN 1 AND 240
+      AND e.name !~* '(@|https?://|[+]?[78][[:space:]()-]*[0-9]{3}[[:space:]()-]*[0-9]{3}[[:space:]()-]*[0-9]{2}[[:space:]()-]*[0-9]{2}|[0-9]{12})'
+      THEN btrim(e.name) ELSE 'Позиция оборудования' END,
+    CASE WHEN e."isActive" THEN 'enabled' ELSE 'disabled' END,
     CASE e.type WHEN 'reducer' THEN 'Редуктор' WHEN 'control_unit' THEN 'Блок управления' WHEN 'cylinder_manufacturer' THEN 'Производитель баллона' ELSE 'Другая категория' END,e."createdAt"
     FROM public."GboEquipmentItem" e
-  UNION ALL SELECT 'laws',l.id, 'Правовой документ',CASE WHEN l."isActive" THEN 'enabled' ELSE 'disabled' END,
+  UNION ALL SELECT 'laws',l.id,
+    CASE WHEN l."isActive" AND char_length(btrim(l.title)) BETWEEN 1 AND 240
+      AND l.title !~* '(@|https?://|[+]?[78][[:space:]()-]*[0-9]{3}[[:space:]()-]*[0-9]{3}[[:space:]()-]*[0-9]{2}[[:space:]()-]*[0-9]{2}|[0-9]{12})'
+      THEN btrim(l.title) ELSE 'Правовой документ' END,
+    CASE WHEN l."isActive" THEN 'enabled' ELSE 'disabled' END,
     'Карточка публикации',l."createdAt" FROM public."LegalDocument" l
   UNION ALL SELECT 'imports',j.id,'Пакет импорта',
     CASE WHEN j."finishedAt" IS NULL THEN 'pending' WHEN j."errorCount">0 THEN 'failed' ELSE 'done' END,
@@ -98,7 +110,7 @@ organizations AS (
 ), catalog_cards AS (
   SELECT c.dataset,left(encode(sha256(convert_to(s.salt||':'||c.dataset||':'||c.id,'UTF8')),'hex'),32) AS ref,
     ''::text AS org,''::text AS org_code,c.status,c.label,c.summary,
-    jsonb_build_array(jsonb_build_array('Сведения',c.summary),jsonb_build_array('Исходные файлы и ссылки','Недоступны проверяющему')) AS details,
+    jsonb_build_array(jsonb_build_array('Название',c.label),jsonb_build_array('Сведения',c.summary),jsonb_build_array('Исходные файлы и ссылки','Недоступны проверяющему')) AS details,
     ''::text AS link,extract(epoch from c."createdAt")::bigint AS sort FROM catalog c CROSS JOIN salt s
 ), measurements AS (
   SELECT 'dashboard'::text AS dataset,'orgs'::text AS key,'Организации'::text AS label,count(*)::text AS value FROM public."Organization"

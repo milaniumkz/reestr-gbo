@@ -1,0 +1,62 @@
+name: Show catalog names in the read-only ERSI reviewer
+on:
+  push:
+    tags: [ersi-reviewer-catalog-names-20261221]
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify named catalogs and unchanged personal data boundary
+        run: |
+          set -euo pipefail
+          PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb -print | sort -V | tail -1)")"
+          test -x "$PG_BIN/initdb"
+          PG_BIN="$PG_BIN" bash backend/scripts/assessment/reviewer-workspace-smoke.sh
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Replace only the read-only projection; keep service and sessions running
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          bash -n ops/reviewer/update-catalog-names.sh
+          bundle="$(mktemp -d)"
+          python3 - "$bundle/replace-view.sql" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path('backend/scripts/assessment/reviewer-workspace-v2.sql').read_text()
+          raw = source.split('CREATE VIEW ersi_review.workspace_v2',1)[1].split('\nREVOKE ALL ON ersi_review.workspace_v2',1)[0]
+          assert raw.rstrip().endswith(';') and "THEN btrim(e.name)" in raw
+          Path(sys.argv[1]).write_text("BEGIN;\nSET LOCAL lock_timeout='2s';\nSET LOCAL statement_timeout='8s';\nCREATE OR REPLACE VIEW ersi_review.workspace_v2"+raw+"\nCOMMIT;\n")
+          PY
+          s="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+          d="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$s" 'umask 077; mktemp -d /tmp/ersi-reviewer-names.XXXXXXXXXX')"
+          [[ "$d" =~ ^/tmp/ersi-reviewer-names\.[A-Za-z0-9]{10}$ ]]
+          trap 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "rm -rf -- $d" </dev/null; rm -rf -- "$bundle"' EXIT
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes "$bundle/replace-view.sql" ops/reviewer/update-catalog-names.sh "$s:$d/"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "bash $d/update-catalog-names.sh $d"

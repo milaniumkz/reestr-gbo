@@ -29,9 +29,9 @@ INSERT INTO "Inspection"(id,"organizationId",status,notes,"usesTwoCylinders","su
 INSERT INTO "Certificate"(id,"organizationId","inspectionId",status,"validUntil","pdfObjectKey") VALUES ('PRIVATE_CERT_A','PRIVATE_ORG_A','PRIVATE_INS_A','active',CURRENT_DATE+60,'PRIVATE_FILE');
 INSERT INTO "User" VALUES('PRIVATE_PHONE',true);
 INSERT INTO "UserRole" VALUES ('inspection_org'),('government'),('super_admin');
-INSERT INTO "Banner"(id,title,"linkUrl","isActive") VALUES('PRIVATE_B','PRIVATE_TITLE','https://private.example',true);
-INSERT INTO "GboEquipmentItem"(id,name,type,"isActive") VALUES('PRIVATE_G','PRIVATE_NAME','reducer',true);
-INSERT INTO "LegalDocument"(id,title,body,"isActive") VALUES('PRIVATE_L','PRIVATE_TITLE','PRIVATE_BODY',true);
+INSERT INTO "Banner"(id,title,"linkUrl","isActive") VALUES('PRIVATE_B','Публичный баннер «ЕРСИ»','https://private.example',true),('PRIVATE_B2','PRIVATE_UNPUBLISHED_TITLE','https://private.example',false);
+INSERT INTO "GboEquipmentItem"(id,name,type,"isActive") VALUES('PRIVATE_G','Lovato RGJ-3.2L','reducer',true),('PRIVATE_G2','BRC Sequent 32','control_unit',false),('PRIVATE_G3','qa@private.example','reducer',true);
+INSERT INTO "LegalDocument"(id,title,body,"isActive") VALUES('PRIVATE_L','Технический регламент «Безопасность»','PRIVATE_BODY',true),('PRIVATE_L2','PRIVATE_DRAFT_TITLE','PRIVATE_BODY',false);
 INSERT INTO "CertificateImportJob"(id,filename,"createdCount","updatedCount","skippedCount","errorCount","finishedAt") VALUES('PRIVATE_M','PRIVATE_FILE',2,1,0,0,now());
 INSERT INTO "PublicCertificateCheck"(id,"plateNumber",found) VALUES('PRIVATE_P','PRIVATE_PLATE',true);
 INSERT INTO "Notification"(id,title) VALUES('PRIVATE_N','PRIVATE_NOTICE');
@@ -52,6 +52,8 @@ done
 test "$(read_db "SELECT count(*) FROM ersi_review.workspace_v2 i JOIN ersi_review.workspace_v2 c ON c.ref=i.link AND c.org=i.org WHERE i.dataset='inspections' AND c.dataset='certificates' AND i.status='approved'")" = 1
 test "$(read_db "SELECT count(*) FROM ersi_review.workspace_v2 WHERE dataset='inspections' AND details::text LIKE '%Подтверждена%'")" = 1
 test "$(read_db "SELECT count(*) FROM ersi_review.workspace_v2 WHERE ref !~ '^[0-9a-f]{32}$'")" = 0
+test "$(read_db "SELECT count(*) FROM ersi_review.workspace_v2 WHERE dataset='equipment' AND ((label='Lovato RGJ-3.2L' AND status='enabled') OR (label='BRC Sequent 32' AND status='disabled')) AND details::text LIKE '%'||label||'%'")" = 2
+test "$(read_db "SELECT count(*) FROM ersi_review.workspace_v2 WHERE (dataset='banners' AND label='Публичный баннер «ЕРСИ»') OR (dataset='laws' AND label='Технический регламент «Безопасность»')")" = 2
 for sql in 'SELECT * FROM ersi_review.workspace_secret_v2' 'SELECT * FROM public."User"' 'DELETE FROM ersi_review.workspace_v2 WHERE false' 'DELETE FROM public."Inspection" WHERE false'; do
   if read_db "SET transaction_read_only=off; $sql" >"$tmp/deny" 2>&1; then echo 'Unexpected data access'; exit 1; fi
   grep -Eq 'permission denied|cannot delete from view' "$tmp/deny"
