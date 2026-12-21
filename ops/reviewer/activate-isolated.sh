@@ -10,8 +10,8 @@ IFS= read -r hash
 [[ "$hash" =~ ^\$2[aby]\$12\$[./A-Za-z0-9]{53}$ ]] || { echo 'Missing reviewer hash'; exit 1; }
 root=/opt/ersi-reviewer
 conf=/etc/ersi-reviewer
-site=/etc/nginx/sites-available/ersi-reviewer.conf
-host=review.ersigbo.kz
+site=/etc/nginx/sites-available/ersi-reviewer-sslip.conf
+host=review.89-207-255-42.sslip.io
 ip=89.207.255.42
 [[ "$(cat "$root/VERSION")" == ac3ac9ee9bcb5cfc3f395041c03ede6f87239645 ]]
 test ! -e "$conf/enabled" && test ! -e "$conf/runtime.env" && test ! -e "$conf/route-disabled.bak"
@@ -103,7 +103,8 @@ done
 curl -fsS -o /dev/null --max-time 3 -H "Host: $host" http://127.0.0.1:18327/
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 -H "Host: $host" http://127.0.0.1:18327/review/admin/dashboard)" == 401 ]]
 changed=1
-install -m0644 "$root/ops/reviewer/https-vhost.conf.example" "$site"
+sed 's/review[.]ersigbo[.]kz/review.89-207-255-42.sslip.io/g' "$root/ops/reviewer/https-vhost.conf.example" >"$site"
+chmod 0644 "$site"
 nginx -t
 systemctl reload nginx
 curl -fsS --max-time 6 "https://$host/" | grep -Fq 'Кабинет проверяющего'

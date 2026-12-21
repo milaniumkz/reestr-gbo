@@ -6,13 +6,13 @@ umask 027
 test -f /opt/ersi-reviewer/VERSION
 test ! -e /etc/ersi-reviewer/enabled
 test -z "$(ss -H -lnt 'sport = :18327')"
-host=review.ersigbo.kz
-site=/etc/nginx/sites-available/ersi-reviewer.conf
-link=/etc/nginx/sites-enabled/ersi-reviewer.conf
+host=review.89-207-255-42.sslip.io
+site=/etc/nginx/sites-available/ersi-reviewer-sslip.conf
+link=/etc/nginx/sites-enabled/ersi-reviewer-sslip.conf
 [[ ! -e "$site" && ! -L "$site" && ! -e "$link" && ! -L "$link" ]]
 config="$(nginx -T 2>/dev/null)"
 grep -Fq '/etc/nginx/sites-enabled/*' <<<"$config"
-if grep -Ei '^\s*server_name\s+[^;]*\breview\.ersigbo\.kz\b' <<<"$config" >/dev/null; then
+if grep -Ei '^\s*server_name\s+[^;]*\breview\.89-207-255-42\.sslip\.io\b' <<<"$config" >/dev/null; then
   echo 'Reviewer hostname already exists in nginx; refusing to replace'; exit 1
 fi
 unset config
@@ -33,7 +33,7 @@ trap failed EXIT
 cat >"$tmp" <<'NGINX'
 server {
     listen 80;
-    server_name review.ersigbo.kz;
+    server_name review.89-207-255-42.sslip.io;
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/letsencrypt;
         default_type text/plain;
@@ -43,7 +43,7 @@ server {
 }
 server {
     listen 443 ssl;
-    server_name review.ersigbo.kz;
+    server_name review.89-207-255-42.sslip.io;
     ssl_reject_handshake on;
 }
 NGINX
