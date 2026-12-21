@@ -48,7 +48,7 @@ async function run(){
   const result=await db.$transaction(async tx=>{
    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
    await tx.$executeRawUnsafe("SET LOCAL statement_timeout = '10s'");
-   const users=await tx.user.findMany({where:{phone:{in:['+77003985425','77003985425','87003985425','7003985425']}},select:{id:true,isBlocked:true,mustChangePassword:true},take:2});
+   const users=await tx.user.findMany({where:{phone:{in:['+77003985431','77003985431','87003985431','7003985431']}},select:{id:true,isBlocked:true,mustChangePassword:true},take:2});
    const rows=[];
    if(users.length!==1){rows.push(event(users.length?'ACCOUNT_AMBIGUOUS':'ACCOUNT_NOT_FOUND',now));return rows;}
    const user=users[0];rows.push(event('ACCOUNT_FOUND',now));
