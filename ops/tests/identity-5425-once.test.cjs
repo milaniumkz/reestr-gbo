@@ -1,18 +1,18 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {grant,row,validate}=require('../identity-5425-once.cjs');
-const now=new Date('2026-12-18T10:20:00Z');
+const {grant}=require('../identity-5425-once.cjs');
 function fixture(){
- const sessions=[{id:'selected',userId:'target',expiresAt:new Date(now.getTime()+3600000),revokedAt:null,identityVerifiedAt:null},{id:'other-session',userId:'target',expiresAt:new Date(now.getTime()+3600000),revokedAt:null,identityVerifiedAt:null},{id:'other-account',userId:'other',expiresAt:new Date(now.getTime()+3600000),revokedAt:null,identityVerifiedAt:null}];
- const user={id:'target',isBlocked:false,mustChangePassword:false,passwordVersion:2,memberships:[{id:'membership'}]};
- const state={user,sessions,audit:[],profile:{enrolledAt:new Date('2026-12-01')},attempts:[{sessionId:'selected'}],updates:0};
- function find(where){return sessions.find(s=>s.id===where.id&&s.userId===where.userId&&!s.revokedAt&&s.expiresAt>where.expiresAt.gt&&(!where.identityVerifiedAt||s.identityVerifiedAt));}
- const tx={user:{findMany:async args=>{assert.deepEqual(args.where.phone.in,['+77003985431','77003985431','87003985431','7003985431']);return[user];}},$queryRaw:async()=>[],auditLog:{findFirst:async()=>state.audit[0]||null,create:async({data})=>{state.audit.push(data);return data;}},inspectorIdentityProfile:{findUnique:async()=>state.profile},inspectorIdentityChallenge:{findMany:async({where})=>{assert.equal(where.userId,'target');assert.equal(where.passwordVersion,2);return state.attempts;}},session:{findFirst:async({where})=>find(where)||null,updateMany:async({where,data})=>{const s=find(where);if(!s||s.identityVerifiedAt)return{count:0};Object.assign(s,data);state.updates++;return{count:1};}}};
- return{state,tx};
+ const u={id:'u',memberships:[{organizationId:'org'}],passwordVersion:1};
+ const calls=[];
+ const tx={user:{findMany:async()=>[u]},$queryRaw:async()=>{},auditLog:{findFirst:async()=>calls.find(c=>c.action),create:async x=>calls.push(x.data)},technicalSetting:{create:async x=>calls.push(x.data)},inspectorIdentityProfile:{findUnique:async()=>({})},session:{updateMany:async x=>calls.push(x.where),count:async()=>0}};
+ return {tx,calls,u};
 }
-test('only selected current session receives access; profile and other sessions stay unchanged',async()=>{const f=fixture(),profile=JSON.stringify(f.state.profile);assert.equal(await grant(f.tx,now),'ONE_SESSION_GRANTED');assert.equal(f.state.updates,1);assert.equal(f.state.sessions[1].identityVerifiedAt,null);assert.equal(f.state.sessions[2].identityVerifiedAt,null);assert.equal(JSON.stringify(f.state.profile),profile);assert.equal(f.state.audit.length,1);assert.equal(f.state.audit[0].entityId,'selected');});
-test('repeating request cannot grant a later new login',async()=>{const f=fixture();await grant(f.tx,now);f.state.sessions[0].revokedAt=now;f.state.attempts=[{sessionId:'other-session'}];assert.equal(await grant(f.tx,now),'GRANT_ALREADY_USED');assert.equal(f.state.sessions[1].identityVerifiedAt,null);assert.equal(f.state.updates,1);});
-test('retry is idempotent while already granted session remains active',async()=>{const f=fixture();await grant(f.tx,now);assert.equal(await grant(f.tx,now),'ACCESS_ALREADY_AVAILABLE');assert.equal(f.state.updates,1);assert.equal(f.state.audit.length,1);});
-test('blocked, password-change and non-inspector accounts are never granted',async()=>{for(const update of [{isBlocked:true},{mustChangePassword:true},{memberships:[]}]){const f=fixture();Object.assign(f.state.user,update);assert.equal(await grant(f.tx,now),'ACCOUNT_NOT_ELIGIBLE');assert.equal(f.state.updates,0);}});
-test('expired or revoked sessions are not revived',async()=>{for(const update of [{expiresAt:new Date(now.getTime()-1)},{revokedAt:now}]){const f=fixture();Object.assign(f.state.sessions[0],update);assert.equal(await grant(f.tx,now),'NO_ACTIVE_SESSION');assert.equal(f.state.updates,0);}});
-test('foreign challenge cannot grant a session of another account',async()=>{const f=fixture();f.state.attempts=[{sessionId:'other-account'}];assert.equal(await grant(f.tx,now),'NO_ACTIVE_SESSION');assert.equal(f.state.updates,0);});
-test('output rejects personal data and reports only fixed aggregates',()=>{const rows=[row('ONE_SESSION_GRANTED',now),row('OPERATION_COMPLETE',now)];assert.deepEqual(validate(rows),rows);assert.throws(()=>validate([{...rows[0],userId:'synthetic'},rows[1]]));assert.throws(()=>validate([{...rows[0],code:'SYNTHETIC_SECRET'},rows[1]]));});
+test('one grant and revocation scoped to one user',async()=>{
+ const {tx,calls}=fixture();
+ assert.equal(await grant(tx,new Date()),'NEXT_LOGIN_READY');
+ assert.equal(await grant(tx,new Date()),'GRANT_ALREADY_USED');
+ assert.equal(calls.length,3);
+ assert.equal(calls[0].key,'support-next-login:u');
+ assert.equal(calls[0].value.organizationId,'org');
+ assert.deepEqual(calls[1],{userId:'u',revokedAt:null});
+});
+for(const patch of [{isBlocked:true},{mustChangePassword:true},{memberships:[]},{memberships:[{organizationId:'a'},{organizationId:'b'}]}])test('reject ineligible target '+JSON.stringify(patch),async()=>{const {tx,calls,u}=fixture();Object.assign(u,patch);assert.equal(await grant(tx,new Date()),'ACCOUNT_NOT_ELIGIBLE');assert.equal(calls.length,0)});

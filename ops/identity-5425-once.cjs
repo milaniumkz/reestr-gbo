@@ -1,8 +1,8 @@
 'use strict';
-const REQUEST_ID='owner-request-identity-5431-once-20261221';
-const ACTION='inspector.identity.support_session_grant';
+const REQUEST_ID='owner-request-identity-5431-next-login-20261221';
+const ACTION='inspector.identity.next_password_authorized';
 const PHONES=['+77003985431','77003985431','87003985431','7003985431'];
-const CODES=new Set(['BACKUP_VERIFIED','DISK_RESERVE_LOW','BACKUP_FAILED','DUMP_VERSION','DUMP_SPACE','DUMP_LOGIN','DUMP_PERMISSIONS','DUMP_CONNECTION','DUMP_CHECK','ACCOUNT_NOT_ELIGIBLE','REFERENCE_ABSENT','NO_ACTIVE_SESSION','ONE_SESSION_GRANTED','ACCESS_ALREADY_AVAILABLE','GRANT_ALREADY_USED','GRANT_FAILED','OPERATION_COMPLETE']);
+const CODES=new Set(['BACKUP_VERIFIED','DISK_RESERVE_LOW','BACKUP_FAILED','DUMP_VERSION','DUMP_SPACE','DUMP_LOGIN','DUMP_PERMISSIONS','DUMP_CONNECTION','DUMP_CHECK','ACCOUNT_NOT_ELIGIBLE','REFERENCE_ABSENT','NO_ACTIVE_SESSION','NEXT_LOGIN_READY','ACCESS_ALREADY_AVAILABLE','GRANT_ALREADY_USED','GRANT_FAILED','OPERATION_COMPLETE']);
 function row(code,now){if(!CODES.has(code))throw Error('Invalid result');return{code,component:'identity',time:now.toISOString(),count:1};}
 function validate(rows){
  if(!Array.isArray(rows)||rows.length>5||!rows.some(r=>r.code==='OPERATION_COMPLETE'))throw Error('Incomplete report');
@@ -10,32 +10,23 @@ function validate(rows){
  return rows;
 }
 async function grant(tx,now){
- const users=await tx.user.findMany({where:{phone:{in:PHONES}},select:{id:true,isBlocked:true,mustChangePassword:true,passwordVersion:true,memberships:{where:{role:{in:['inspector','inspection_org']},organization:{type:'inspection_org',status:'active'}},select:{id:true}}},take:2});
+ const users=await tx.user.findMany({where:{phone:{in:PHONES}},select:{id:true,isBlocked:true,mustChangePassword:true,passwordVersion:true,memberships:{where:{role:{in:['inspector','inspection_org']},organization:{type:'inspection_org',status:'active'}},select:{organizationId:true}}},take:2});
  if(users.length!==1)return 'ACCOUNT_NOT_ELIGIBLE';
  const user=users[0];
  if(user.isBlocked||user.mustChangePassword||!user.memberships.length)return 'ACCOUNT_NOT_ELIGIBLE';
  await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id} FOR UPDATE`;
  const old=await tx.auditLog.findFirst({where:{action:ACTION,metadata:{path:['requestId'],equals:REQUEST_ID}},select:{entityId:true}});
- if(old){
-  const session=await tx.session.findFirst({where:{id:old.entityId,userId:user.id,revokedAt:null,expiresAt:{gt:now},identityVerifiedAt:{not:null}},select:{id:true}});
-  return session?'ACCESS_ALREADY_AVAILABLE':'GRANT_ALREADY_USED';
- }
+ if(old)return 'GRANT_ALREADY_USED';
+ const orgs=[...new Set(user.memberships.map(m=>m.organizationId))];
+ if(orgs.length!==1||!orgs[0])return 'ACCOUNT_NOT_ELIGIBLE';
  const profile=await tx.inspectorIdentityProfile.findUnique({where:{userId:user.id},select:{enrolledAt:true}});
  if(!profile)return 'REFERENCE_ABSENT';
- const attempts=await tx.inspectorIdentityChallenge.findMany({where:{userId:user.id,passwordVersion:user.passwordVersion,createdAt:{gte:new Date(now.getTime()-6*3600000)}},orderBy:{createdAt:'desc'},take:20,select:{sessionId:true}});
- let selected;
- for(const attempt of attempts){
-  selected=await tx.session.findFirst({where:{id:attempt.sessionId,userId:user.id,revokedAt:null,expiresAt:{gt:now}},select:{id:true,identityVerifiedAt:true}});
-  if(selected)break;
- }
- if(!selected)return 'NO_ACTIVE_SESSION';
- if(selected.identityVerifiedAt)return 'ACCESS_ALREADY_AVAILABLE';
- const updated=await tx.session.updateMany({where:{id:selected.id,userId:user.id,revokedAt:null,expiresAt:{gt:now},identityVerifiedAt:null},data:{identityVerifiedAt:now}});
- if(updated.count!==1)throw Error('Session changed');
- await tx.auditLog.create({data:{action:ACTION,entity:'session',entityId:selected.id,metadata:{requestId:REQUEST_ID,userId:user.id,source:'explicit-owner-request',scope:'current-session-only',reason:'Owner authorized one-time access after failed face detection; not a biometric verification result',referenceUnchanged:true}}});
- const verified=await tx.session.findFirst({where:{id:selected.id,userId:user.id,revokedAt:null,expiresAt:{gt:now},identityVerifiedAt:{not:null}},select:{id:true}});
- if(!verified)throw Error('Session verification failed');
- return 'ONE_SESSION_GRANTED';
+ const key='support-next-login:'+user.id;
+ await tx.technicalSetting.create({data:{key,updatedBy:'identity-support',reason:'Administrator confirmed identity; one password login within 15 minutes',value:{requestId:REQUEST_ID,passwordVersion:user.passwordVersion,organizationId:orgs[0]}}});
+ await tx.session.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:now}});
+ if(await tx.session.count({where:{userId:user.id,revokedAt:null,expiresAt:{gt:now}}}))throw Error('Session changed');
+ await tx.auditLog.create({data:{action:ACTION,entity:'user',entityId:user.id,metadata:{requestId:REQUEST_ID,scope:'one-password-login',administratorConfirmed:true}}});
+ return 'NEXT_LOGIN_READY';
 }
 function backup(){
  const fs=require('node:fs'),{spawnSync}=require('node:child_process');
@@ -64,6 +55,7 @@ function backup(){
 async function run(){
  const now=new Date();let db;
  try{
+  if(require('node:fs').readFileSync('/opt/reestr/app/VERSION','utf8').trim()!=='71354746eae592cfd653fc7479a5f2c39c10fab8')throw Error('Unexpected release');
   const result=backup();
   if(result!=='BACKUP_VERIFIED'){console.log(JSON.stringify(row(result,now)));process.exitCode=1;return;}
   const fs=require('node:fs'),dotenv=require('/opt/reestr/app/backend/node_modules/dotenv');
@@ -74,7 +66,7 @@ async function run(){
   const code=await db.$transaction(tx=>grant(tx,operationNow),{timeout:20000,isolationLevel:'Serializable'});
   const rows=validate([row('BACKUP_VERIFIED',operationNow),row(code,operationNow),row('OPERATION_COMPLETE',operationNow)]);
   for(const r of rows)console.log(JSON.stringify(r));
-  if(!['ONE_SESSION_GRANTED','ACCESS_ALREADY_AVAILABLE'].includes(code))process.exitCode=1;
+  if(!['NEXT_LOGIN_READY','ACCESS_ALREADY_AVAILABLE'].includes(code))process.exitCode=1;
  }catch{console.log(JSON.stringify(row('GRANT_FAILED',now)));process.exitCode=1;}
  finally{if(db)await db.$disconnect().catch(()=>{});}
 }
