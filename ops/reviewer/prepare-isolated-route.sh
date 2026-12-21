@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Add only the review host's empty HTTP/ACME route and reject TLS until issued.
+set -euo pipefail
+umask 027
+[[ "$(id -u)" == 0 ]]
+test -f /opt/ersi-reviewer/VERSION
+test ! -e /etc/ersi-reviewer/enabled
+test -z "$(ss -H -lnt 'sport = :18327')"
+host=review.ersigbo.kz
+site=/etc/nginx/sites-available/ersi-reviewer.conf
+link=/etc/nginx/sites-enabled/ersi-reviewer.conf
+[[ ! -e "$site" && ! -L "$site" && ! -e "$link" && ! -L "$link" ]]
+config="$(nginx -T 2>/dev/null)"
+grep -Fq '/etc/nginx/sites-enabled/*' <<<"$config"
+if grep -Ei '^\s*server_name\s+[^;]*\breview\.ersigbo\.kz\b' <<<"$config" >/dev/null; then
+  echo 'Reviewer hostname already exists in nginx; refusing to replace'; exit 1
+fi
+unset config
+test -d /var/www/letsencrypt
+health() { curl -fsS -o /dev/null --max-time 6 https://ersigbo.kz/api/v1/health; }
+health
+tmp="$(mktemp /tmp/ersi-reviewer-route.XXXXXXXXXX)"
+failed() {
+  rc=$?
+  if ((rc)); then
+    rm -f -- "$link" "$site"
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx
+  fi
+  rm -f -- "$tmp"
+  exit "$rc"
+}
+trap failed EXIT
+cat >"$tmp" <<'NGINX'
+server {
+    listen 80;
+    server_name review.ersigbo.kz;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / { return 404; }
+}
+server {
+    listen 443 ssl;
+    server_name review.ersigbo.kz;
+    ssl_reject_handshake on;
+}
+NGINX
+install -m0644 "$tmp" "$site"
+ln -s "$site" "$link"
+nginx -t
+systemctl reload nginx
+[[ "$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' --resolve "$host:80:127.0.0.1" "http://$host/")" == 404 ]]
+if curl -ksS -o /dev/null --max-time 5 --resolve "$host:443:127.0.0.1" "https://$host/" 2>/dev/null; then
+  echo 'Reviewer TLS was expected to reject connections until certificate setup'; exit 1
+fi
+health
+echo 'Reviewer hostname isolated: HTTP default 404, TLS blocked pending certificate, normal API healthy.'
