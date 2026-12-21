@@ -1,7 +1,7 @@
 name: Keep isolated reviewer HTTPS renewable
 on:
   push:
-    tags: [ersi-reviewer-renewal-route-20261221]
+    tags: [ersi-reviewer-renewal-route-20261221-v2]
 permissions:
   contents: read
 concurrency:
@@ -37,6 +37,9 @@ jobs:
           curl -fsS -o /dev/null --max-time 5 "https://$host/"
           original="$(mktemp /tmp/ersi-reviewer-renewal.XXXXXXXXXX)"
           cp -p "$config" "$original"
+          for dir in /var/www/letsencrypt/.well-known /var/www/letsencrypt/.well-known/acme-challenge; do
+            if [[ ! -d "$dir" ]]; then install -d -m0755 "$dir"; fi
+          done
           marker="$(mktemp /var/www/letsencrypt/.well-known/acme-challenge/ersi-reviewer-probe.XXXXXXXXXX)"
           cleanup() {
             rc=$?
