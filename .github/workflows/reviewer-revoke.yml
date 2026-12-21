@@ -1,0 +1,39 @@
+name: Revoke isolated ERSI reviewer access
+on:
+  push:
+    tags: [ersi-reviewer-revoke-test-20261221, 'ersi-reviewer-revoke-permanent-*']
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  revoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Revoke only the independent reviewer login
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          case "$GITHUB_REF_NAME" in
+            ersi-reviewer-revoke-test-20261221) mode=exercise ;;
+            ersi-reviewer-revoke-permanent-*) mode=revoke ;;
+            *) exit 2 ;;
+          esac
+          bash -n ops/reviewer/revoke.sh
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "${DEPLOY_USER:-root}@$DEPLOY_HOST" "bash -s -- $mode" < ops/reviewer/revoke.sh
