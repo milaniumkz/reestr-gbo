@@ -37,6 +37,13 @@ async function main() {
       has_table_privilege(current_user,'ersi_review.workspace_secret_v2','SELECT') AS secret
   `;
   if (!v2?.readable || v2.writable || v2.secret) throw new Error('Reviewer workspace permissions invalid');
+  const bucket=process.env.REVIEWER_ISSUED_BUCKET ?? '';
+  if(!/^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/.test(bucket)) throw new Error('Issued storage is not configured');
+  const [media]=await client.$queryRaw`
+    SELECT has_table_privilege(current_user,'ersi_review.issued_media_v3','SELECT') AS allowed,
+       has_table_privilege(current_user,'ersi_review.issued_media_v3','INSERT,UPDATE,DELETE') AS writable,
+       has_table_privilege(current_user,'public."StorageObject"','SELECT') AS storage`;
+  if(!media?.allowed||media.writable||media.storage) throw new Error('Issued media permissions invalid');
   const app = reviewerPreview({
     username:process.env.REVIEWER_USERNAME,
     passwordHash:process.env.REVIEWER_PASSWORD_HASH,
@@ -44,6 +51,14 @@ async function main() {
     origin:process.env.REVIEWER_ORIGIN,
     external:{enabled},
     audit:record=>console.info(JSON.stringify(record)),
+    issuedStorageRoot: '/opt/reestr/storage/'+bucket,
+    async issuedDocuments(certRef,mediaRef) {
+      return client.$queryRaw`
+        SELECT media_ref,kind,object_key,mime,size_bytes FROM ersi_review.issued_media_v3
+        WHERE cert_ref=${certRef} AND (${mediaRef}='' OR media_ref=${mediaRef})
+          AND bucket=${process.env.REVIEWER_ISSUED_BUCKET}
+        ORDER BY kind,media_ref LIMIT 3`;
+    },
     async workspace(q) {
       const {dataset,statuses}=route(q.section);
       if(statuses.length&&q.status&&!statuses.includes(q.status))return {rows:[],more:false};

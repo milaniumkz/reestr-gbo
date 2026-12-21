@@ -5,6 +5,8 @@ import bcrypt from 'bcryptjs';
 import { assessmentViews, AssessmentSession, canReadAssessment } from './assessment-access';
 
 import { parseWorkspace, reviewerWorkspaceHtml, reviewerWorkspaceCss, reviewerWorkspaceJs } from './reviewer-workspace';
+import { allowedIssuedMedia, issuedMediaPath, openIssuedMedia, publicIssuedMedia } from './reviewer-issued-media';
+import type { IssuedMedia } from './reviewer-issued-media';
 import type { WorkspaceQuery } from './reviewer-workspace';
 import type { ReviewerScreen } from './reviewer-projection';
 
@@ -128,7 +130,7 @@ document.getElementById('exit').onclick=async()=>{
 
 type AuditEntry = { time: string; event: 'sign-in' | 'sign-out' | 'read' | 'revoke'; status: number };
 type PublicOptions = { enabled: () => boolean };
-type Options = { workspace?: (query: WorkspaceQuery) => Promise<unknown>; external?: PublicOptions; tls?: { key: Buffer; cert: Buffer }; audit?: (entry: AuditEntry) => void; username: string; passwordHash: string; accountEnds: Date | null; origin: string; now?: () => Date; load?: (view: string, resource: string, page: number) => Promise<ReviewerScreen | undefined> };
+type Options = { issuedStorageRoot?: string; issuedDocuments?: (certRef: string, mediaRef: string) => Promise<IssuedMedia[]>; workspace?: (query: WorkspaceQuery) => Promise<unknown>; external?: PublicOptions; tls?: { key: Buffer; cert: Buffer }; audit?: (entry: AuditEntry) => void; username: string; passwordHash: string; accountEnds: Date | null; origin: string; now?: () => Date; load?: (view: string, resource: string, page: number) => Promise<ReviewerScreen | undefined> };
 const sessionSecret = (value: string) => createHash('sha256').update(value).digest('hex');
 async function boundedBody(req: IncomingMessage) {
   const parts: Buffer[] = [];
@@ -164,6 +166,7 @@ export function reviewerPreview(opts: Options) {
     revoke();
     return false;
   };
+  let activeFiles=0;
   const cookieName = opts.external ? '__Host-ersi_review' : 'ersi_review';
   const settings = {requestTimeout: 7000, headersTimeout: 4000, maxHeaderSize: 8192};
   const audit = (event: AuditEntry['event'], status: number) => {
@@ -174,7 +177,7 @@ export function reviewerPreview(opts: Options) {
     const raw = req.url ?? '';
     const event = raw === '/session' && req.method === 'POST' ? 'sign-in'
       : raw === '/logout' && req.method === 'POST' ? 'sign-out'
-      : req.method === 'GET' && (raw.startsWith('/review/') || raw.startsWith('/workspace/')) ? 'read' : null;
+      : req.method === 'GET' && (raw.startsWith('/review/') || raw.startsWith('/workspace/') || raw.startsWith('/issued-documents/')) ? 'read' : null;
     const cookieFlags = `HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -230,6 +233,38 @@ export function reviewerPreview(opts: Options) {
       }
       if(opts.external && raw==='/session-status' && req.method==='GET')
         return sessions.has(digest) ? reply(200,{ok:true}) : denied(401);
+      if (raw.startsWith('/issued-documents/')) {
+        if (!opts.external || !opts.issuedDocuments) return denied(404);
+        const path=issuedMediaPath.exec(raw);
+        if (!path) return denied(404);
+        const session=sessions.get(digest)??null;
+        if (!session) return denied(401);
+        if (!canReadAssessment(session,req.method??'','control','dashboard',date)) return denied(403);
+        let rows:IssuedMedia[];
+        try {rows=(await opts.issuedDocuments(path[1],path[2]??'')).filter(allowedIssuedMedia);} catch {return denied(503);}
+        if (!accountActive() || !canReadAssessment(sessions.get(digest)??null,'GET','control','dashboard',now())) return denied(401);
+        if (!path[2]) return reply(200,{documents:rows.map(publicIssuedMedia)});
+        const row=rows.find(x=>x.media_ref===path[2]);
+        if(!row||!opts.issuedStorageRoot) return denied(404);
+        if(activeFiles>=2) return denied(429);
+        activeFiles++;
+        let file:Awaited<ReturnType<typeof openIssuedMedia>>;
+        try {file=await openIssuedMedia(opts.issuedStorageRoot,row);} catch {activeFiles--;return denied(404);}
+        if(!file){activeFiles--;return denied(404);}
+        const permitted=()=>accountActive()&&canReadAssessment(sessions.get(digest)??null,'GET','control','dashboard',now());
+        if(!permitted()||res.destroyed){await file.close();activeFiles--;if(!res.destroyed)return denied(401);return;}
+        const stream=file.createReadStream({start:0,end:row.size_bytes-1,autoClose:true});
+        const guard=setInterval(()=>{if(!permitted())res.destroy();},750);
+        const deadline=setTimeout(()=>res.destroy(),45000);
+        res.once('close',()=>{clearInterval(guard);clearTimeout(deadline);stream.destroy();activeFiles--;});
+        stream.on('error',()=>res.destroy());
+        const ext=row.mime==='application/pdf'?'pdf':row.mime==='image/jpeg'?'jpg':row.mime==='image/png'?'png':'webp';
+        if(event) audit(event,200);
+        res.writeHead(200,{'Content-Type':row.mime,'Content-Length':row.size_bytes,
+          'Content-Disposition':'inline; filename="ersigbo-certificate.'+ext+'"','Cross-Origin-Resource-Policy':'same-origin'});
+        stream.pipe(res);
+        return;
+      }
       if (raw.startsWith('/workspace/')) {
         if (!opts.external || !opts.workspace) return denied(404);
         const query=parseWorkspace(raw);
