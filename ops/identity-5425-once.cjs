@@ -2,7 +2,7 @@
 const REQUEST_ID='owner-request-identity-5431-once-20261221';
 const ACTION='inspector.identity.support_session_grant';
 const PHONES=['+77003985431','77003985431','87003985431','7003985431'];
-const CODES=new Set(['BACKUP_VERIFIED','DISK_RESERVE_LOW','BACKUP_FAILED','ACCOUNT_NOT_ELIGIBLE','REFERENCE_ABSENT','NO_ACTIVE_SESSION','ONE_SESSION_GRANTED','ACCESS_ALREADY_AVAILABLE','GRANT_ALREADY_USED','GRANT_FAILED','OPERATION_COMPLETE']);
+const CODES=new Set(['BACKUP_VERIFIED','DISK_RESERVE_LOW','BACKUP_FAILED','DUMP_VERSION','DUMP_SPACE','DUMP_LOGIN','DUMP_PERMISSIONS','DUMP_CONNECTION','DUMP_CHECK','ACCOUNT_NOT_ELIGIBLE','REFERENCE_ABSENT','NO_ACTIVE_SESSION','ONE_SESSION_GRANTED','ACCESS_ALREADY_AVAILABLE','GRANT_ALREADY_USED','GRANT_FAILED','OPERATION_COMPLETE']);
 function row(code,now){if(!CODES.has(code))throw Error('Invalid result');return{code,component:'identity',time:now.toISOString(),count:1};}
 function validate(rows){
  if(!Array.isArray(rows)||rows.length>5||!rows.some(r=>r.code==='OPERATION_COMPLETE'))throw Error('Incomplete report');
@@ -46,10 +46,13 @@ function backup(){
  const dir=fs.mkdtempSync('/opt/reestr/backups/session-checkpoint-');
  const file=dir+'/postgres.dump';
  const env={...process.env,PGHOST:url.hostname,PGPORT:url.port||'5432',PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password),PGDATABASE:decodeURIComponent(url.pathname.slice(1))};
- const result=spawnSync('pg_dump',['--format=custom','--no-owner','--no-acl','--file',file],{env,timeout:120000,stdio:'ignore'});
- if(result.status!==0)return 'BACKUP_FAILED';
+ const result=spawnSync('pg_dump',['--format=custom','--no-owner','--no-acl','--file',file],{env,timeout:120000,stdio:['ignore','ignore','pipe'],encoding:'utf8'});
+ if(result.status!==0){
+ const msg=result.stderr||'';
+ for(const [pattern,code] of [[/version mismatch/i,'DUMP_VERSION'],[/no space/i,'DUMP_SPACE'],[/authentication/i,'DUMP_LOGIN'],[/permission denied/i,'DUMP_PERMISSIONS'],[/connection/i,'DUMP_CONNECTION']])if(pattern.test(msg))return code;
+ return 'BACKUP_FAILED';}
  const checked=spawnSync('pg_restore',['--list',file],{timeout:30000,stdio:'ignore'});
- return checked.status===0?'BACKUP_VERIFIED':'BACKUP_FAILED';
+ return checked.status===0?'BACKUP_VERIFIED':'DUMP_CHECK';
 }
 async function run(){
  const now=new Date();let db;
