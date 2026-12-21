@@ -1,7 +1,7 @@
 name: Prepare isolated ERSI reviewer hostname
 on:
   push:
-    tags: [ersi-reviewer-route-20261221]
+    tags: [ersi-reviewer-route-20261221-v2]
 permissions:
   contents: read
 concurrency:
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   route:
-    if: github.ref == 'refs/tags/ersi-reviewer-route-20261221'
+    if: github.ref == 'refs/tags/ersi-reviewer-route-20261221-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     environment: production

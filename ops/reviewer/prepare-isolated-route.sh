@@ -39,7 +39,7 @@ server {
         default_type text/plain;
         try_files $uri =404;
     }
-    location / { return 404; }
+    location / { add_header X-ERSI-Review-Route disabled always; return 404; }
 }
 server {
     listen 443 ssl;
@@ -51,9 +51,15 @@ install -m0644 "$tmp" "$site"
 ln -s "$site" "$link"
 nginx -t
 systemctl reload nginx
-[[ "$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' --resolve "$host:80:127.0.0.1" "http://$host/")" == 404 ]]
-if curl -ksS -o /dev/null --max-time 5 --resolve "$host:443:127.0.0.1" "https://$host/" 2>/dev/null; then
-  echo 'Reviewer TLS was expected to reject connections until certificate setup'; exit 1
-fi
+ready=0
+for n in {1..10}; do
+  headers="$(curl --noproxy '*' -sS -D - -o /dev/null --max-time 2 --resolve "$host:80:127.0.0.1" "http://$host/" | tr -d '\r' || true)"
+  if grep -q '^HTTP/1.1 404' <<<"$headers" && grep -qi '^X-ERSI-Review-Route: disabled$' <<<"$headers" &&
+       ! curl --noproxy '*' -ksS -o /dev/null --max-time 2 --resolve "$host:443:127.0.0.1" "https://$host/" 2>/dev/null; then
+    ready=1; break
+  fi
+  sleep 1
+done
+((ready)) || { echo 'Reviewer HTTP marker and TLS gate not confirmed after reload'; exit 1; }
 health
 echo 'Reviewer hostname isolated: HTTP default 404, TLS blocked pending certificate, normal API healthy.'
