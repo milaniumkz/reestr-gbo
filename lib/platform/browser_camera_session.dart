@@ -193,7 +193,21 @@ class BrowserCameraSession {
     onChanged();
   }
 
-  Future<html.CanvasElement> snapshot() async {
+  Future<html.Blob?> originalStill() async {
+    final stream = _stream;
+    if (_disposed || !ready || opening || stream == null) return null;
+    final generation = _generation;
+    final photo = await captureStillBlob(stream.getVideoTracks().first);
+    if (_disposed ||
+        generation != _generation ||
+        !identical(stream, _stream) ||
+        !ready) {
+      throw StateError('Камера недоступна');
+    }
+    return photo;
+  }
+
+  Future<html.CanvasElement> snapshot({bool videoOnly = false}) async {
     final generation = _generation;
     final stream = _stream;
     if (_disposed || !ready || opening || stream == null) {
@@ -201,7 +215,9 @@ class BrowserCameraSession {
     }
     html.CanvasElement? photo;
     try {
-      photo = await captureStillPhoto(stream.getVideoTracks().first);
+      if (!videoOnly) {
+        photo = await captureStillPhoto(stream.getVideoTracks().first);
+      }
     } catch (_) {
       /* Unsupported still capture falls back to the live camera. */
     }

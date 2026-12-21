@@ -12,6 +12,7 @@ import 'document_camera_web.dart';
 Future<PickedLocalFile?> pickLocalFile(
   List<String> extensions, {
   bool camera = false,
+  bool workRecord = false,
   String languageCode = 'ru',
   double frameAspectRatio = 0.71,
   bool requireDocumentBounds = true,
@@ -23,6 +24,17 @@ Future<PickedLocalFile?> pickLocalFile(
         'Android|iPhone|iPad|iPod',
         caseSensitive: false,
       ).hasMatch(html.window.navigator.userAgent);
+  if (camera &&
+      workRecord &&
+      html.window.navigator.userAgent.contains('Android') &&
+      html.window.navigator.mediaDevices != null) {
+    return captureDocumentPhoto(
+      workRecord: true,
+      preserveFullFrame: true,
+      requireDocumentBounds: false,
+      languageCode: languageCode,
+    );
+  }
   if (camera && !phoneCamera) {
     return captureDocumentPhoto(
       frameAspectRatio: frameAspectRatio,

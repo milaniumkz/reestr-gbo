@@ -11,7 +11,11 @@ void main() {
     html.document.querySelector('#photo')?.remove();
     try {
       final file = Uri.base.queryParameters['native'] == 'true'
-          ? await pickLocalFile(const ['jpg'], camera: true)
+          ? await pickLocalFile(
+              const ['jpg'],
+              camera: true,
+              workRecord: Uri.base.queryParameters['record'] == 'true',
+            )
           : await captureDocumentPhoto(
               frameAspectRatio: 1.6,
               preserveFullFrame: Uri.base.queryParameters['full'] == 'true',

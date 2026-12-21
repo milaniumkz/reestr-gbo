@@ -4,9 +4,7 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
 /// Use still-photo capture where supported, with a video fallback at the caller.
-Future<html.CanvasElement?> captureStillPhoto(
-  html.MediaStreamTrack track,
-) async {
+Future<html.Blob?> captureStillBlob(html.MediaStreamTrack track) async {
   if (!globalContext.has('ImageCapture')) return null;
   final constructor = globalContext.getProperty<JSFunction>(
     'ImageCapture'.toJS,
@@ -42,7 +40,15 @@ Future<html.CanvasElement?> captureStillPhoto(
       .callMethod<JSPromise<JSObject>>('takePhoto'.toJS, settings)
       .toDart
       .timeout(const Duration(seconds: 10));
-  final url = html.Url.createObjectUrlFromBlob(blob as html.Blob);
+  return blob as html.Blob;
+}
+
+Future<html.CanvasElement?> captureStillPhoto(
+  html.MediaStreamTrack track,
+) async {
+  final blob = await captureStillBlob(track);
+  if (blob == null) return null;
+  final url = html.Url.createObjectUrlFromBlob(blob);
   final image = html.ImageElement();
   try {
     final loaded = image.onLoad.first.timeout(const Duration(seconds: 6));
