@@ -1,14 +1,16 @@
 name: ERSI reviewer preflight (read-only)
 on:
   workflow_dispatch:
+  push:
+    branches: [ops/ersi-reviewer-preflight-20261221]
 permissions:
   contents: read
 concurrency:
-  group: production-deploy
+  group: ${{ github.event_name == 'workflow_dispatch' && 'production-deploy' || 'reviewer-ci' }}
   cancel-in-progress: false
 jobs:
   preflight:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: production
@@ -46,3 +48,28 @@ jobs:
           else
             printf 'Reviewer DNS not configured. Do not issue an account yet.\n'
           fi
+  verify-local-candidate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run prisma:generate
+      - run: npx tsc --noEmit -p tsconfig.json
+      - run: npx jest --runInBand src/assessment
+      - name: Verify denial for the isolated database role
+        run: |
+          PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb -print | sort -V | tail -1)")"
+          test -x "$PG_BIN/initdb"
+          PG_BIN="$PG_BIN" bash scripts/assessment/reviewer-read-only-smoke.sh
