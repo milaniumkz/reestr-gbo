@@ -1,0 +1,87 @@
+name: Stage isolated ERSI reviewer (disabled)
+on:
+  push:
+    tags: [ersi-reviewer-stage-20261221]
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/tags/ersi-reviewer-stage-20261221'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Build and verify the isolated runtime
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run prisma:generate
+          npm run build
+          npx jest --runInBand src/assessment
+          npx tsc --noEmit -p tsconfig.json
+          PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb -print | sort -V | tail -1)")"
+          test -x "$PG_BIN/initdb"
+          PG_BIN="$PG_BIN" bash scripts/assessment/reviewer-read-only-smoke.sh
+      - name: Package only reviewer code and public dependencies
+        run: |
+          set -euo pipefail
+          b="$(mktemp -d)"
+          install -d "$b/backend/dist/src/assessment" "$b/backend/node_modules/@prisma" "$b/backend/scripts" "$b/ops/reviewer"
+          cp backend/dist/src/assessment/{assessment-access,reviewer-preview}.js "$b/backend/dist/src/assessment/"
+          cp backend/scripts/reviewer-external.cjs "$b/backend/scripts/"
+          cp -R backend/node_modules/@prisma/client "$b/backend/node_modules/@prisma/"
+          cp -R backend/node_modules/{bcryptjs,.prisma} "$b/backend/node_modules/"
+          cp ops/reviewer/{ersi-reviewer.service,https-vhost.conf.example} "$b/ops/reviewer/"
+          cp backend/scripts/assessment/reviewer-read-only.sql "$b/ops/reviewer/"
+          tar -czf "$RUNNER_TEMP/bundle.tar.gz" -C "$b" backend ops
+          (cd "$RUNNER_TEMP" && sha256sum bundle.tar.gz > bundle.tar.gz.sha256)
+          cp ops/reviewer/stage-standalone.sh "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewer-stage-only
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/bundle.tar.gz
+            ${{ runner.temp }}/bundle.tar.gz.sha256
+            ${{ runner.temp }}/stage-standalone.sh
+  stage:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewer-stage-only
+          path: ${{ runner.temp }}/reviewer
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Install separate files without activation
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          s="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+          d="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$s" 'umask 077; mktemp -d /tmp/ersi-reviewer-stage.XXXXXXXXXX')"
+          [[ "$d" =~ ^/tmp/ersi-reviewer-stage\.[a-zA-Z0-9]{10}$ ]]
+          trap 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "rm -rf -- $d" </dev/null' EXIT
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes "$RUNNER_TEMP"/reviewer/{bundle.tar.gz,bundle.tar.gz.sha256,stage-standalone.sh} "$s:$d/"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "bash $d/stage-standalone.sh $d $GITHUB_SHA"
