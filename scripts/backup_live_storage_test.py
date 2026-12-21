@@ -21,6 +21,10 @@ class LiveBackupTest(unittest.TestCase):
         (app / 'backend' / '.env').write_text(f'DATABASE_URL=synthetic\nLOCAL_STORAGE_PATH={storage}\n')
         (tools / 'pg_dump').write_text('#!/usr/bin/env python3\nimport pathlib,sys\npathlib.Path(sys.argv[sys.argv.index("--file")+1]).write_bytes(b"synthetic dump")\n')
         (tools / 'pg_dump').chmod(0o700)
+        (tools / 'pg_restore').write_text(
+            '#!/usr/bin/env python3\nimport pathlib,sys\n'
+            'assert sys.argv[1] == "--list" and pathlib.Path(sys.argv[2]).read_bytes() == b"synthetic dump"\n')
+        (tools / 'pg_restore').chmod(0o700)
         (app / 'ops' / 'prune-backups.py').write_text('from pathlib import Path\nimport sys\nPath(sys.argv[1],"prune-called").touch()\n')
         env = {**os.environ, 'APP_DIR':str(app), 'BACKUP_DIR':str(backups), 'BACKUP_LOCK_FILE':str(root / 'backup.lock'), 'PATH':str(tools)+os.pathsep+os.environ['PATH']}
         return storage, backups, payload, env
