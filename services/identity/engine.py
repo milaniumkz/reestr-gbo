@@ -90,7 +90,7 @@ def verify(path,actions):
  # Validate decoded timestamps, never trust a missing container duration.
  valid_fps=5<=fps<=65
  first_stamp=None;last_frame_time=0;last_delta=.033;fingerprints=[];last_fingerprint=-1
- poses=[[] for _ in actions];neutral=[];vectors=[];neutral_vectors=[];frontal_vectors=[];frontal_phases=[0]*(len(actions)+1);scores=[];sharpness=[];reference=None;seen=0;missing=0;last=-1;last_vector=-1;last_pad=-1;started=time.monotonic()
+ poses=[[] for _ in actions];neutral=[];vectors=[];neutral_vectors=[];frontal_vectors=[];frontal_phases=[0]*(len(actions)+1);scores=[];sharpness=[];reference=None;seen=0;missing=[];last=-1;last_vector=-1;last_pad=-1;started=time.monotonic()
  try:
   with mp.solutions.face_mesh.FaceMesh(static_image_mode=False,max_num_faces=2,refine_landmarks=False,min_detection_confidence=.7,min_tracking_confidence=.7) as mesh:
    index=0
@@ -116,13 +116,13 @@ def verify(path,actions):
     if sample_tick<=last:continue
     last=sample_tick;seen+=1
     face=detect(frame,512)
-    if face is None or min(face[2:4])<90:missing+=1;continue
+    if face is None or min(face[2:4])<90:missing.append(t);continue
     # Landmark coordinates are normalized: keep their input bounded while
     # retaining full-resolution pixels for identity, PAD and stored reference.
     mh,mw=frame.shape[:2];ms=min(1,640/max(mw,mh))
     motion_frame=cv2.resize(frame,(round(mw*ms),round(mh*ms))) if ms<1 else frame
     result=mesh.process(cv2.cvtColor(motion_frame,cv2.COLOR_BGR2RGB))
-    if not result.multi_face_landmarks:missing+=1;continue
+    if not result.multi_face_landmarks:missing.append(t);continue
     if len(result.multi_face_landmarks)!=1:return reject('В кадре должно быть только одно лицо')
     p=pose(result.multi_face_landmarks[0].landmark)
     if t<2:neutral.append(p)
@@ -161,7 +161,7 @@ def verify(path,actions):
  duration=last_frame_time+(1/fps if valid_fps else max(.01,min(.2,last_delta)))
  if not expected_duration-1<=duration<=expected_duration+4:return reject('Запишите полное видео с выполнением всех заданий')
  if seen<max(45,int(expected_duration*4.5)):return reject('Камера записала слишком мало кадров. Закройте другие приложения и повторите запись')
- if missing>seen*(.25 if enrollment else .15) or reference is None:return reject('Лицо часто пропадает из кадра или слишком далеко. Держите лицо целиком в овале и направьте свет на лицо')
+ if reference is None:return reject('В начале записи смотрите прямо в камеру')
  if len(neutral)<10:return reject('В начале записи смотрите прямо в камеру и держите лицо неподвижно')
  if len(vectors)<(18 if enrollment else 25):return reject('Недостаточно чётких кадров лица. Держите телефон устойчиво и повторите запись')
  if frontal_phases[0]<3 or any(n<2 for n in frontal_phases[1:]):return reject('После каждого движения снова смотрите прямо в камеру')
@@ -174,6 +174,22 @@ def verify(path,actions):
  if min(medians)<.50 or min(lower)<.15:return reject('Проверка подлинности видео не пройдена. Снимите себя вживую без экранов и фотографий')
  averaged=np.mean(neutral_vectors,axis=0);averaged/=np.linalg.norm(averaged)
  continuity=min(float(v@averaged) for v in frontal_vectors)
+ # Ignore at most two seconds of lost tracking per verified turn.
+ # Each return phase already has frontal matches against the initial face.
+ recovered=0
+ if not enrollment and continuity>=.60:
+  for phase,(action,ok) in enumerate(zip(actions,actions_ok)):
+   if ok and action in ('TURN_LEFT','TURN_RIGHT'):
+    start=2+6*phase
+    gaps=[t for t in missing if start<=t<start+4]
+    if gaps and gaps[-1]-gaps[0]<2:recovered+=len(gaps)
+ if len(missing)-recovered>seen*(.25 if enrollment else .15):return reject('Лицо часто пропадает из кадра или слишком далеко. Держите лицо целиком в овале и направьте свет на лицо')
+ # Weight representative frontal samples more, keeping all continuity checks
+ # on the original unweighted mean. Leave enrollment templates unchanged.
+ if not enrollment and continuity>=.60:
+  weights=np.clip(np.asarray(neutral_vectors)@averaged,0,1)**2
+  averaged=np.average(neutral_vectors,axis=0,weights=weights)
+  averaged/=np.linalg.norm(averaged)
  problems=[];issues=[]
  names={'TURN_LEFT':'поворот головы налево','TURN_RIGHT':'поворот головы направо','LOOK_UP':'поднять подбородок','OPEN_MOUTH':'открыть рот','BLINK':'моргание'}
  if not all(actions_ok):issues.append('ACTIONS');problems.append('Не распознаны задания: '+', '.join(names[a] for a,ok in zip(actions,actions_ok) if not ok))

@@ -74,16 +74,23 @@ class IdentityEngineTests(unittest.TestCase):
   normal=np.zeros(128);normal[0]=1
   other=np.zeros(128);other[1]=1
   state={'index':-1,'t':0,'yaw':0}
-  def pose(_):
+  def detect(*_):
    state['index']+=1;t=state['index']/15;state['t']=t
+   if mode in ('profile-gap','gap-swap','gap-wrong') and (3<=t<4.8 or 9<=t<10.8):return None
+   if mode=='outside-gap' and 14<=t<17.5:return None
+   if mode=='long-gap' and (3<=t<5.4 or 9<=t<11.4):return None
+   return face
+  def pose(_):
+   t=state['t']
    yaw=.8 if 2.3<=t<5.5 else -.8 if 8.3<=t<11.5 else 0
    if mode=='no-return' and 5.5<=t<8:yaw=.8
    if mode=='static':yaw=0
-   if mode=='wrong-direction':yaw=-yaw
+   if mode in ('wrong-direction','gap-wrong'):yaw=-yaw
    state['yaw']=yaw
    return {'yaw':yaw,'pitch':.4,'mouth':.03,'eye':.1 if mode!='static' and 15<=t<15.2 else .25}
   def vector(*_):
-   if mode=='swapped-face' and state['t']>=14:return other
+   if mode=='outlier' and state['t']<.3:return .8*normal+.6*other
+   if mode in ('swapped-face','gap-swap') and state['t']>=14:return other
    return other if abs(state['yaw'])>.5 else normal
   landmarks=SimpleNamespace(multi_face_landmarks=[SimpleNamespace(landmark=[])])
   mesh=unittest.mock.MagicMock();mesh.__enter__.return_value.process=lambda *_:landmarks
@@ -91,8 +98,21 @@ class IdentityEngineTests(unittest.TestCase):
    path=Path(root)/'motion.mp4';writer=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'mp4v'),15,(640,480))
    for _ in range(300):writer.write(frame)
    writer.release()
-   with patch.object(engine,'detect',new=lambda *_:face),patch.object(engine,'pose',new=pose),patch.object(engine,'vector',new=vector),patch.object(engine,'pad',new=lambda *_:[pad_score,pad_score]),patch.object(engine.mp.solutions.face_mesh,'FaceMesh',return_value=mesh):
+   with patch.object(engine,'detect',new=detect),patch.object(engine,'pose',new=pose),patch.object(engine,'vector',new=vector),patch.object(engine,'pad',new=lambda *_:[pad_score,pad_score]),patch.object(engine.mp.solutions.face_mesh,'FaceMesh',return_value=mesh):
     return engine.verify(path,['TURN_LEFT','TURN_RIGHT','BLINK'])
+
+ def test_isolated_frontal_outlier_has_reduced_influence(self):
+  result=self.motion_video('outlier')
+  self.assertEqual(result['verdict'],'PASS')
+  count=sum(result['checks']['frontalPhaseSamples'])
+  self.assertLess(result['embedding'][1],.6/count)
+  self.assertAlmostEqual(np.linalg.norm(result['embedding']),1.)
+
+ def test_recover_profile_tracking_only_on_confirmed_turns(self):
+  self.assertEqual(self.motion_video('profile-gap')['verdict'],'PASS')
+  for mode in ('gap-wrong','gap-swap','long-gap','outside-gap'):
+   with self.subTest(mode=mode):
+    self.assertEqual(self.motion_video(mode)['verdict'],'REJECT')
 
  def test_requested_profiles_do_not_invalidate_the_same_frontal_face(self):
   result=self.motion_video()
