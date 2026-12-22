@@ -1,0 +1,79 @@
+name: Allow reviewer login navigation from chat
+on:
+  push:
+    tags: [ersi-reviewer-chat-link-v1]
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Compile and verify with disposable database
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run prisma:generate
+          npm run build
+          npx tsc --noEmit -p tsconfig.json
+          npx jest --runInBand src/assessment
+          PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb -print | sort -V | tail -1)")"
+          test -x "$PG_BIN/initdb"
+          PG_BIN="$PG_BIN" bash scripts/assessment/reviewer-issued-smoke.sh
+      - name: Package only the projected reviewer change
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/bundle.tar.gz" -C backend/dist/src/assessment reviewer-preview.js
+          (cd "$RUNNER_TEMP" && sha256sum bundle.tar.gz >bundle.tar.gz.sha256)
+          bash -n ops/reviewer/update-chat-link.sh
+          cp ops/reviewer/update-chat-link.sh "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewer-chat-link
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/bundle.tar.gz
+            ${{ runner.temp }}/bundle.tar.gz.sha256
+            ${{ runner.temp }}/update-chat-link.sh
+  install:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewer-chat-link
+          path: ${{ runner.temp }}/reviewer
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Update only the independent reviewer service
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$KNOWN_HOSTS"
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          s="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+          d="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$s" 'umask 077; mktemp -d /tmp/ersi-chat-link.XXXXXXXXXX')"
+          [[ "$d" =~ ^/tmp/ersi-chat-link\.[A-Za-z0-9]{10}$ ]]
+          trap 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "rm -rf -- $d" </dev/null' EXIT
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes "$RUNNER_TEMP"/reviewer/{bundle.tar.gz,bundle.tar.gz.sha256,update-chat-link.sh} "$s:$d/"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$s" "bash $d/update-chat-link.sh $d $GITHUB_SHA"

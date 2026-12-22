@@ -192,10 +192,15 @@ export function reviewerPreview(opts: Options) {
     const denied = (status:number) => reply(status,{error:'Доступ недоступен'});
     try {
       if (req.headers.host !== new URL(opts.origin).host) return denied(421);
+      // Only the static login shell may be opened from a chat or another site.
+      if (req.method==='GET' && raw==='/' && opts.external && opts.workspace &&
+          (!req.headers['sec-fetch-mode'] || req.headers['sec-fetch-mode']==='navigate') &&
+          (!req.headers['sec-fetch-dest'] || req.headers['sec-fetch-dest']==='document')) {
+        return reply(200,reviewerWorkspaceHtml,'text/html; charset=utf-8');
+      }
       if ((req.method==='POST' && req.headers.origin !== opts.origin) ||
           (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))) return denied(403);
       if (req.method==='GET') {
-        if(raw==='/'&&opts.external&&opts.workspace) return reply(200,reviewerWorkspaceHtml,'text/html; charset=utf-8');
         if(raw==='/workspace.css'&&opts.external&&opts.workspace) return reply(200,reviewerWorkspaceCss,'text/css; charset=utf-8');
         if(raw==='/workspace.js'&&opts.external&&opts.workspace) return reply(200,reviewerWorkspaceJs,'text/javascript; charset=utf-8');
         if(raw==='/') return reply(200,opts.external ? doc.replace('УЧЕБНЫЙ СТЕНД','ТОЛЬКО ПРОСМОТР') : doc,'text/html; charset=utf-8');

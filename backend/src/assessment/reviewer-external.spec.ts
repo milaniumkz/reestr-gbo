@@ -21,10 +21,10 @@ describe('external reviewer boundary behind HTTPS', () => {
     await new Promise<void>(done=>app.server.listen(0,'127.0.0.1',done));
     let cookie='';
     function call(method:string,path:string, payload?: unknown, caller=origin,
-      host=hostname):Promise<{status:number,cookie:string,body:string}> {
+      host=hostname, extra:Record<string,string>={}):Promise<{status:number,cookie:string,body:string}> {
       return new Promise((resolve,reject)=>{
         const req=request({host:'127.0.0.1',port:(app.server.address() as AddressInfo).port,
-          path,method,headers:{host,origin:caller,cookie,'content-type':'application/json'}},res=>{
+          path,method,headers:{host,origin:caller,cookie,...extra,'content-type':'application/json'}},res=>{
             let body='';
             res.setEncoding('utf8');res.on('data',chunk=>body+=chunk);
             res.once('end',()=>resolve({status:res.statusCode!,cookie:res.headers['set-cookie']?.[0] || '',body}));
@@ -34,6 +34,14 @@ describe('external reviewer boundary behind HTTPS', () => {
       });
     }
     try {
+      const nav={'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate','sec-fetch-dest':'document'};
+      const entry=await call('GET','/',undefined,'https://web.whatsapp.com',hostname,nav);
+      expect(entry.status).toBe(200);
+      expect(entry.cookie).toBe('');
+      expect(entry.body).toContain('Кабинет проверяющего');
+      expect((await call('GET','/workspace/admin/organizations',undefined,origin,hostname,nav)).status).toBe(403);
+      expect((await call('POST','/session',loginData,origin,hostname,nav)).status).toBe(403);
+      expect((await call('GET','/',undefined,origin,hostname,{...nav,'sec-fetch-dest':'iframe'})).status).toBe(403);
       expect((await call('POST','/session',loginData,'https://other.example.test')).status).toBe(403);
       expect((await call('POST','/session',loginData,origin,'wrong.example.test')).status).toBe(421);
       expect((await call('GET','/review/admin/dashboard')).status).toBe(401);
