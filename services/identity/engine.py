@@ -53,17 +53,21 @@ def pose(points):
   'mouth':float(np.linalg.norm(p[13]-p[14])/max(.001,np.linalg.norm(p[61]-p[291]))),
   'eye':float((eye(159,145,33,133)+eye(386,374,362,263))/2)}
 
-def sustained(samples,predicate):
+def sustained(samples,predicate,required=2):
  consecutive=0
  for sample in samples:
   consecutive=consecutive+1 if predicate(sample) else 0
-  if consecutive>=2:return True
+  if consecutive>=required:return True
  return False
 
-def action_passed(action,samples,baseline):
+def action_passed(action,samples,baseline,*,login=False):
  if len(samples)<6:return False
- if action=='TURN_LEFT':return sustained(samples,lambda p:p['yaw']-baseline['yaw']>.09)
- if action=='TURN_RIGHT':return sustained(samples,lambda p:p['yaw']-baseline['yaw']<-.09)
+ if action in ('TURN_LEFT','TURN_RIGHT'):
+  direction=1 if action=='TURN_LEFT' else -1
+  def turn(p):return direction*(p['yaw']-baseline['yaw'])
+  # Smaller turns need longer evidence and are only valid against an enrolled face.
+  return sustained(samples,lambda p:turn(p)>.09) or (
+   login and sustained(samples,lambda p:turn(p)>.06,required=4))
  if action=='LOOK_UP':return sustained(samples,lambda p:p['pitch']-baseline['pitch']<-.045)
  if action=='OPEN_MOUTH':return sustained(samples,lambda p:p['mouth']>max(.16,baseline['mouth']+.07))
  if action=='BLINK':
@@ -168,7 +172,7 @@ def verify(path,actions):
  if len(scores)<10:return reject('Недостаточно кадров с лицом прямо в камеру. После каждого движения снова смотрите прямо')
  baseline={k:float(np.median([p[k] for p in neutral])) for k in neutral[0]}
  if baseline['mouth']>.40 or baseline['eye']<.09:return reject('В начале смотрите прямо в камеру, с открытыми глазами и закрытым ртом')
- actions_ok=[action_passed(a,s,baseline) for a,s in zip(actions,poses)]
+ actions_ok=[action_passed(a,s,baseline,login=not enrollment) for a,s in zip(actions,poses)]
  if not any(actions_ok):return reject('Не все задания выполнены. Запишите новое видео по подсказкам')
  values=np.array(scores);medians=np.median(values,axis=0);lower=np.quantile(values,.20,axis=0)
  if min(medians)<.50 or min(lower)<.15:return reject('Проверка подлинности видео не пройдена. Снимите себя вживую без экранов и фотографий')
