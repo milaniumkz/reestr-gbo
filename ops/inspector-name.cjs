@@ -9,15 +9,18 @@ function validate(rows){
  return rows;
 }
 function renamed(name){
- const match=/^\s*(Имишев\s+Марат)(?:\s+\S+)?\s*$/iu.exec(name);
+ const match=/^\s*(Имишев\s+Марат)(?:\s+\S+)*\s*$/iu.exec(name);
  return match?match[1]+' Ералыевич':null;
 }
 async function rename(tx){
- const rows=await tx.user.findMany({where:{memberships:{some:{role:{in:['inspector','inspection_org']},organization:{type:'inspection_org'}}}},select:{id:true,fullName:true}});
+ const prior=await tx.auditLog.findMany({where:{action:ACTION,requestId:'owner-inspector-name-20261222-01',entity:'user'},select:{entityId:true,metadata:true}});
+ if(prior.length!==1||!prior[0].entityId)return 'ACCOUNT_NOT_ELIGIBLE';
+ const rows=await tx.user.findMany({where:{id:prior[0].entityId,memberships:{some:{role:{in:['inspector','inspection_org']},organization:{type:'inspection_org'}}}},select:{id:true,fullName:true}});
  const candidates=rows.filter(u=>renamed(u.fullName));
  if(candidates.length!==1)return 'ACCOUNT_NOT_ELIGIBLE';
  const u=candidates[0],fullName=renamed(u.fullName);
  if(u.fullName===fullName)return "NAME_VERIFIED";
+ if(u.fullName!==prior[0].metadata?.newName)return "ACCOUNT_NOT_ELIGIBLE";
  if(await tx.auditLog.findFirst({where:{requestId:REQUEST_ID},select:{id:true}}))return 'GRANT_ALREADY_USED';
  const changed=await tx.user.updateMany({where:{id:u.id,fullName:u.fullName},data:{fullName}});
  if(changed.count!==1||!await tx.user.count({where:{id:u.id,fullName}}))throw Error('Verification failed');
