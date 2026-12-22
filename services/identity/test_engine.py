@@ -6,6 +6,14 @@ import numpy as np,cv2
 import engine
 from documents import read_image
 class IdentityEngineTests(unittest.TestCase):
+ def test_gentle_turns_only_during_login(self):
+  for sign,action in [(1,'TURN_LEFT'),(-1,'TURN_RIGHT')]:
+   for offset in (-.1,0,.1):
+    base={'yaw':offset}
+    for delta,count,expected in [(.07,4,True),(.07,3,False),(-.07,5,False),(.04,6,False),(0,6,False)]:
+     samples=[base]*3+[{'yaw':offset+sign*delta}]*count+[base]*3
+     self.assertEqual(engine.action_passed(action,samples,base,login=True),expected)
+     self.assertFalse(engine.action_passed(action,samples,base))
  def test_invalid_video_and_actions_never_pass(self):
   self.assertEqual(engine.verify('/missing',['TURN_LEFT'] )['verdict'],'REJECT')
   self.assertEqual(engine.verify('/missing',['TURN_LEFT','TURN_LEFT','BLINK'])['verdict'],'REJECT')
