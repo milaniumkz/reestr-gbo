@@ -1,3 +1,4 @@
+import 'platform/address_prompt.dart';
 import 'data/draft_restore_policy.dart';
 import 'platform/draft_exit.dart';
 import 'platform/inspection_navigation.dart';
@@ -9575,6 +9576,7 @@ class _OwnerStep extends StatelessWidget {
               label: 'Адрес владельца транспорта',
               value: ownerAddress,
               hint: 'Введите адрес проживания',
+              addressEntry: true,
               onChanged: onOwnerAddress,
             ),
             _DateFilterInput(
@@ -12338,11 +12340,13 @@ class _Input extends StatefulWidget {
     this.keyboardType,
     this.inputFormatters,
     this.readOnly = false,
+    this.addressEntry = false,
     this.obscureText = false,
     this.onTap,
     this.onChanged,
   });
 
+  final bool addressEntry;
   final String label;
   final String value;
   final String? hint;
@@ -12395,6 +12399,36 @@ class _InputState extends State<_Input> {
     super.dispose();
   }
 
+  bool get _iosAddress =>
+      widget.addressEntry &&
+      kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS || isAppleMobile) &&
+      !widget.readOnly;
+
+  void _focusAddress() {
+    if (!_focus.hasFocus) {
+      _focus.requestFocus();
+    } else {
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+    }
+  }
+
+  void _editAddress() {
+    final entered = promptAddress(
+      tr(context, 'Введите адрес проживания'),
+      _controller.text,
+    );
+    if (!mounted || entered == null) return;
+    final value = entered.trim().toUpperCase();
+    if (value == _controller.text) return;
+    _controller.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    widget.onChanged?.call(value);
+    _onCompleted?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     _onCompleted = InspectionInputScope.completionOf(context);
@@ -12420,7 +12454,8 @@ class _InputState extends State<_Input> {
         enableSuggestions: false,
         readOnly: widget.readOnly,
         obscureText: widget.obscureText,
-        onTap: widget.onTap,
+        onTap: _iosAddress ? _focusAddress : widget.onTap,
+        onTapAlwaysCalled: _iosAddress,
         keyboardType: widget.keyboardType,
         hintLocales: inspectionText
             ? [
@@ -12444,6 +12479,13 @@ class _InputState extends State<_Input> {
               ? null
               : tr(context, widget.hint!).toUpperCase(),
           suffixText: widget.suffix,
+          suffixIcon: _iosAddress
+              ? IconButton(
+                  tooltip: tr(context, 'Введите адрес проживания'),
+                  onPressed: _editAddress,
+                  icon: const Icon(Icons.edit_outlined),
+                )
+              : null,
           prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18),
           filled: true,
           fillColor: Colors.white,
