@@ -5,11 +5,13 @@ sha=$(git rev-parse HEAD)
 remote="/opt/reestr/identity-build/$sha"
 ssh "$server" "mkdir -p '$remote'"
 rsync -az --delete --exclude __pycache__ --exclude '*.pyc' services/identity/ "$server:$remote/"
+scp ops/backup-reestr.sh "$server:$remote/backup.sh"
 scp ops/configure-identity-proxy.py "$server:$remote/configure-proxy.py"
 ssh "$server" "set -euo pipefail
 if ! command -v docker >/dev/null; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io; fi
 systemctl enable --now docker
-bash /opt/reestr/app/ops/backup-reestr.sh
+# The isolated worker has no storage mounts. Keep the previous image for rollback.
+APP_DIR=/opt/reestr/app BACKUP_SCOPE=database bash '$remote/backup.sh'
 mkdir -p /opt/reestr/storage/private/identity
 chown -R reestr-backend:reestr-backend /opt/reestr/storage/private
 chmod 700 /opt/reestr/storage/private /opt/reestr/storage/private/identity
