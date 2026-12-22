@@ -1,4 +1,4 @@
-name: Owner-authorized one-session identity access
+name: Owner-authorized temporary inspector block
 on:
   workflow_dispatch:
 permissions:
@@ -13,12 +13,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Synthetic session isolation, single-use and leakage tests
-        run: node --test ops/tests/identity-5425-once.test.cjs
+        run: node --test ops/tests/temporary-block.test.cjs
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
           log-public-key: false
-      - name: Apply the explicitly requested one-session grant after a verified database checkpoint
+      - name: Apply the explicitly requested temporary block after a verified database checkpoint
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -28,9 +28,9 @@ jobs:
           umask 077
           mkdir -p "$RUNNER_TEMP/identity-ssh"
           printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/identity-ssh/known_hosts"
-          if ! ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/identity-ssh/known_hosts" -o ConnectTimeout=20 -- "$DEPLOY_USER@$DEPLOY_HOST" 'node -' < ops/identity-5425-once.cjs > "$RUNNER_TEMP/identity-observed.ndjson" 2> "$RUNNER_TEMP/identity-ssh/private-stderr"; then
+          if ! ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/identity-ssh/known_hosts" -o ConnectTimeout=20 -- "$DEPLOY_USER@$DEPLOY_HOST" 'node -' < ops/temporary-block.cjs > "$RUNNER_TEMP/identity-observed.ndjson" 2> "$RUNNER_TEMP/identity-ssh/private-stderr"; then
             grep -oE 'DUMP_VERSION|DUMP_SPACE|DUMP_LOGIN|DUMP_PERMISSIONS|DUMP_CONNECTION|DUMP_CHECK|DISK_RESERVE_LOW|BACKUP_FAILED|GRANT_FAILED|NO_ACTIVE_SESSION|ACCOUNT_NOT_ELIGIBLE|REFERENCE_ABSENT|GRANT_ALREADY_USED' "$RUNNER_TEMP/identity-observed.ndjson" || echo 'Operation incomplete'
             exit 1
           fi
-          node ops/identity-5425-once.cjs --validate < "$RUNNER_TEMP/identity-observed.ndjson" > "$RUNNER_TEMP/identity-safe.ndjson"
+          node ops/temporary-block.cjs --validate < "$RUNNER_TEMP/identity-observed.ndjson" > "$RUNNER_TEMP/identity-safe.ndjson"
           cat "$RUNNER_TEMP/identity-safe.ndjson"
