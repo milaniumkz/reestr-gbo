@@ -5,8 +5,11 @@ on:
       operation:
         type: choice
         required: true
-        options: [provision, verify, update, reviewer]
+        options: [provision, verify, update, reviewer, first_login]
         default: verify
+      temporary_digest:
+        type: string
+        required: false
       delivery_public_key:
         description: Base64 PEM RSA-3072 public key for encrypted initial access delivery
         type: string
@@ -18,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sandbox:
-    if: inputs.operation != 'reviewer'
+    if: inputs.operation != 'reviewer' && inputs.operation != 'first_login'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -106,3 +109,29 @@ jobs:
           name: reviewer-test-access
           path: reviewer.enc
           retention-days: 1
+  first_login:
+    if: inputs.operation == 'first_login'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Require password change for dedicated sandbox reviewer
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USERNAME: ${{ secrets.DEPLOY_USER }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DIGEST: ${{ inputs.temporary_digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          server="$USERNAME@$HOST"
+          remote=$(ssh "$server" 'mktemp -d /tmp/ersi-review.XXXXXXXX')
+          [[ "$remote" =~ ^/tmp/ersi-review\.[a-zA-Z0-9]+$ ]]
+          trap 'ssh "$server" "rm -rf -- $remote"' EXIT
+          scp ops/sandbox/first-login.cjs "$server:$remote/"
+          printf '%s' "$DIGEST" | ssh "$server" "set -e; set -a; . /opt/reestr-test/private/backend.env; set +a; cd /opt/reestr-test/app/backend; node $remote/first-login.cjs"
