@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {activeDraftLease,draftBusy,editorName,leaseInclude,requireDraftLease,DRAFT_LEASE_MS,draftTokenHash} from './draft-lease';
 import {BadRequestException,ConflictException,ForbiddenException,Injectable,NotFoundException} from '@nestjs/common';
 import {createHash,randomUUID} from 'node:crypto';
@@ -98,19 +99,44 @@ export class InspectionDraftsService {
    const row=await this.shared(actor,id,tx);await this.open(row,tx);await requireDraftLease(tx,actor,id,token);
   });
  }
+ // An unacknowledged first checkpoint may race GPS and the first photo.
+ // Never rebase edits to an existing business value or any uploaded file.
+ private canAdvance(row:any,next:Record<string,any>,actor:RequestUser,token?:string){
+  const old=row.fields, lease=row.editLease;
+  if(!token||row.userId!==actor.sub||lease?.userId!==actor.sub||lease.sessionId!==actor.sid||
+     lease.tokenHash!==draftTokenHash(actor,token)||Object.keys(row.files??{}).length||
+     old.draftInspectionId||next.draftInspectionId||old.screen>next.screen||next.screen>19)return false;
+  if(typeof next.ownerName!=="string"||!next.ownerName.trim()||!next.inspectionCertificateNumber)return false;
+  for(const [key,value] of Object.entries(old)){
+   if(key==='screen'||value==null||value===''||isDeepStrictEqual(value,next[key]))continue;
+   if(key==='inspectionPosition'){
+    const point=next[key];
+    if(!point||!Number.isFinite(point.latitude)||!Number.isFinite(point.longitude)||
+       Math.abs(point.latitude)>90||Math.abs(point.longitude)>180)return false;
+    continue;
+   }
+   return false;
+  }
+  return true;
+ }
  async save(actor:RequestUser,id:string,input:{organizationId:string;version:number;fields:unknown},token?:string){
   if(!uuid.test(id)||!Number.isInteger(input.version)||input.version<0)throw new BadRequestException('Недопустимый черновик');
   await this.inspector(actor);await this.organization(actor,input.organizationId);
   const fields=this.fields(input.fields,input.organizationId,id);
   try{return await this.db.$transaction(async tx=>{
-   if(input.version===0){
+   if(input.version===0&&!(await tx.inspectionDraft.findFirst({where:{id},select:{id:true}}))){
     const row=await tx.inspectionDraft.create({data:{id,userId:actor.sub,organizationId:input.organizationId,fields}});
     await this.open(row,tx);await this.renew(tx,actor,row,true,token);
    }else{
     await tx.$queryRaw`SELECT id FROM "InspectionDraft" WHERE id=${id} FOR UPDATE`;
     const row=await this.shared(actor,id,tx);
     if(row.organizationId!==input.organizationId)throw new ForbiddenException('Инспекционный орган черновика менять нельзя');
-    if(row.version!==input.version)throw changed();
+    if(row.version!==input.version){
+     if(input.version>row.version||!this.canAdvance(row,fields,actor,token))throw changed();
+     if(!isDeepStrictEqual(row.fields.inspectionPosition,(fields as any).inspectionPosition)){
+      await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.location_reconciled',entity:'inspection_draft',entityId:id,metadata:{previousPosition:row.fields.inspectionPosition??null,version:row.version}}});
+     }
+    }
     await this.open({...row,fields},tx);await this.renew(tx,actor,row,false,token);
     await tx.inspectionDraft.update({where:{id},data:{fields,version:{increment:1}}});
    }

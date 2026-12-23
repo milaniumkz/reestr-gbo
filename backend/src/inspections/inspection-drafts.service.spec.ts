@@ -142,3 +142,22 @@ describe('Private server inspection drafts',()=>{
  it('lists drafts only in the authenticated owner namespace and removes only that owner record',async()=>{const f=fixture();await f.create();await f.service.list(actor);expect(f.db.inspectionDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{organization:expect.objectContaining({members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}})}}));await f.service.remove(actor,id);await expect(f.service.detail(actor,id)).rejects.toThrow('не найден');});
  it('attaches staged originals through normal inspection authorization and screening',async()=>{const draft:any={assertEditable:jest.fn(async()=>{}),file:jest.fn(async()=>({file:{name:'tag.jpg',mime:'image/jpeg'},buffer:Buffer.from('original')}))};const inspections:any={uploadPhoto:jest.fn(async()=>({ok:true}))};const controller=new InspectionDraftsController(draft,inspections);await controller.attach(actor,id,'inspection-id',{type:'primary_cylinder',lat:43,lng:76});expect(inspections.uploadPhoto).toHaveBeenCalledWith('inspection-id','cylinder_label',expect.objectContaining({buffer:Buffer.from('original')}),actor,{lat:43,lng:76,draftId:id,draftToken:undefined});});
 });
+describe('Recovering the first photo checkpoint',()=>{
+ const token='99999999-9999-4999-8999-999999999999';
+ const original={screen:15,ownerName:'',inspectionCertificateNumber:'123',inspectionPosition:{latitude:51,longitude:71}};
+ const filled={...original,screen:18,ownerName:'Test',inspectionPosition:{latitude:51.001,longitude:71}};
+ it('recovers the same editor after a lost response, without creating a duplicate',async()=>{
+  const f=fixture();
+  const save=(fields:any,version:number)=>f.service.save(actor,id,{organizationId:org,version,fields},token);
+  await save(original,0);
+  const updated=await save(filled,0);
+  expect(updated.version).toBe(2);
+  expect(updated.fields).toMatchObject(filled);
+  expect(f.db.auditLog.create).toHaveBeenCalled();
+  expect((await save({...filled,inspectionPosition:original.inspectionPosition},1)).version).toBe(3);
+  await expect(save({...filled,ownerName:'Other'},1)).rejects.toThrow();
+  await expect(save({...filled,inspectionPosition:null},1)).rejects.toThrow();
+  await expect(save({...filled,screen:15},1)).rejects.toThrow();
+  await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:filled},id)).rejects.toThrow();
+ });
+});
