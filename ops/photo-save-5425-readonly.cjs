@@ -19,11 +19,11 @@ const rows=await db.$transaction(async tx=>{
  const events=await tx.technicalEvent.findMany({where:{actorId:user.id,createdAt:{gte:new Date(now.getTime()-2*3600000)},OR:[{action:{contains:'inspection-drafts'}},{action:{contains:'inspections'}}]},orderBy:{createdAt:'desc'},take:100,select:{action:true,createdAt:true,details:true,sessionId:true,objectId:true,problemId:true,appVersion:true}});
  if(!events.length)result.push(event('NO_RECENT_EVENTS','account',now));
  result.push(event('REMOTE_GET_SUCCESSES','draft',now,events.filter(e=>/^GET /.test(e.action)&&e.action.includes('inspection-drafts')&&Number(e.details?.statusCode)<400).length));
- const failed=events.filter(e=>Number(e.details?.statusCode)>=400);
+ const failed=events.filter(e=>Number(e.details?.statusCode)>=400||String(e.appVersion).includes(';draft='));
  if(!failed.length)result.push(event('NO_FAILED_EVENTS','account',now));
  for(const e of failed.slice(0,30)){
   const component=/\/files\/|\/photos(?:\/|$)/.test(e.action)?'photo':'draft_fields';const status='HTTP_'+Number(e.details?.statusCode);
-  result.push(event(CODES.has(status)?status:'HTTP_OTHER_FAILURE',component,e.createdAt));
+  result.push(event(Number(e.details?.statusCode)<400?'HTTP_SUCCESS':CODES.has(status)?status:'HTTP_OTHER_FAILURE',component,e.createdAt));
   if(/^PUT /.test(e.action))result.push(event('REQUEST_PUT_FIELDS',component,e.createdAt));
   if(component==='photo'&&/^POST /.test(e.action))result.push(event('REQUEST_POST_PHOTO',component,e.createdAt));
   const mismatch=String(e.appVersion||'').split(';draft=')[1];
