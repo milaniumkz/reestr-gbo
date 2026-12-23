@@ -5,7 +5,7 @@ on:
       operation:
         type: choice
         required: true
-        options: [provision, verify, update]
+        options: [provision, verify, update, reviewer]
         default: verify
       delivery_public_key:
         description: Base64 PEM RSA-3072 public key for encrypted initial access delivery
@@ -18,6 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sandbox:
+    if: inputs.operation != 'reviewer'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -72,3 +73,36 @@ jobs:
           name: test-environment-access
           path: ${{ runner.temp }}/test-environment-access.enc.json
           retention-days: 7
+
+  reviewer:
+    if: inputs.operation == 'reviewer'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Create isolated training organization and reviewer
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USERNAME: ${{ secrets.DEPLOY_USER }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PUBLIC_KEY: ${{ inputs.delivery_public_key }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          server="$USERNAME@$HOST"
+          remote=$(ssh "$server" 'mktemp -d /tmp/ersi-review.XXXXXXXX')
+          [[ "$remote" =~ ^/tmp/ersi-review\.[a-zA-Z0-9]+$ ]]
+          trap 'ssh "$server" "rm -rf -- $remote"' EXIT
+          echo "$PUBLIC_KEY" | base64 -d > reviewer.pem
+          scp reviewer.pem ops/sandbox/{envelope,reviewer}.cjs "$server:$remote/"
+          ssh "$server" "set -e; set -a; . /opt/reestr-test/private/backend.env; set +a; cd /opt/reestr-test/app/backend; node $remote/reviewer.cjs $remote/reviewer.pem" > reviewer.enc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewer-test-access
+          path: reviewer.enc
+          retention-days: 1
