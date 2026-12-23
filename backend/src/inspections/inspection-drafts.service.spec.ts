@@ -10,6 +10,7 @@ function fixture(){
   create:jest.fn(async({data}:any)=>{if(row)throw Object.assign(new Error('exists'),{code:'P2002'});row={...data,version:1,files:{},updatedAt:new Date()};return structuredClone(row)}),
   updateMany:jest.fn(async({where,data}:any)=>{if(!row||row.id!==where.id||row.userId!==where.userId||row.version!==where.version)return{count:0};row={...row,...data,version:row.version+1};return{count:1}}),
   findMany:jest.fn(async()=>row?[row]:[]),deleteMany:jest.fn(async({where}:any)=>{if(row?.id===where.id&&row.userId===where.userId)row=null;return{count:1}})},inspection:{create:jest.fn(),update:jest.fn()}};
+ db.$executeRaw=jest.fn(async()=>0);
  db.$queryRaw=jest.fn(async()=>[]);
  db.$transaction=jest.fn(async(fn:any)=>fn(db));
  db.session={findUnique:jest.fn(async({where}:any)=>({id:where.id,userId:where.id==='session-a'?actor.sub:'inspector-b',expiresAt:new Date(Date.now()+3600000),user:{isBlocked:false,mustChangePassword:false}}))};
@@ -160,4 +161,22 @@ describe('Recovering the first photo checkpoint',()=>{
   await expect(save({...filled,screen:15},1)).rejects.toThrow();
   await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:filled},id)).rejects.toThrow();
  });
+});
+it('keeps the same GPS literals on field and first photo acknowledgements',async()=>{
+ const f=fixture(),position={latitude:51.12345678901234,longitude:71.34567890123456};
+ const fields={...f.fields,inspectionPosition:position};
+ let payload='';
+ f.db.$executeRaw.mockImplementation(async(_:any,value:string)=>{payload=value;return 1});
+ f.db.$queryRaw.mockImplementation(async(sql:TemplateStringsArray)=>sql[0].includes('fields::text')&&payload?[{payload}]:[]);
+ const read=f.db.inspectionDraft.findFirst.getMockImplementation();
+ f.db.inspectionDraft.findFirst.mockImplementation(async(q:any)=>{
+  const row=await read(q);
+  if(row?.fields?.inspectionPosition)row.fields.inspectionPosition.latitude+=1e-14;
+  return row;
+ });
+ const saved=await f.service.save(actor,id,{organizationId:org,version:0,fields});
+ expect(saved.fields.inspectionPosition).toEqual(position);
+ const uploaded=await f.service.upload(actor,id,'primary_cylinder',saved.version,{buffer:Buffer.from('test'),originalname:'test.jpg',mimetype:'image/jpeg'});
+ expect(uploaded.fields.inspectionPosition).toEqual(position);
+ expect(uploaded.files.primary_cylinder.checksum).toBeTruthy();
 });

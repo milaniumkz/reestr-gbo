@@ -43,7 +43,14 @@ export class InspectionDraftsService {
  private async shared(actor:RequestUser,id:string,db:any=this.db){
   if(!uuid.test(id))throw new BadRequestException('Недопустимый номер черновика');
   const row=await db.inspectionDraft.findFirst({where:{id,organization:this.scope(actor)},include:includeDraft});
-  if(!row)throw new NotFoundException('Черновик не найден');return row;
+  if(!row)throw new NotFoundException('Черновик не найден');
+  // Parse the original numeric literals in JS, avoiding a second floating-point
+  // conversion in the ORM. Never mix two revisions on a concurrent GET.
+  if(row.fields.inspectionPosition || Object.keys(row.fields).some(k=>k.endsWith('Position')&&row.fields[k])){
+   const [exact]=await db.$queryRaw`SELECT fields::text AS payload FROM "InspectionDraft" WHERE id=${id} AND version=${row.version}`;
+   if(exact)row.fields=JSON.parse(exact.payload);
+  }
+  return row;
  }
  private async open(row:any,db:any=this.db){
   const linked=(row.fields as any)?.draftInspectionId,id=typeof linked==='string'&&uuid.test(linked)?linked:row.id;
@@ -138,7 +145,13 @@ export class InspectionDraftsService {
      }
     }
     await this.open({...row,fields},tx);await this.renew(tx,actor,row,false,token);
+    if(isDeepStrictEqual(row.fields,fields)&&input.version!==row.version)return this.dto(await this.shared(actor,id,tx),actor);
     await tx.inspectionDraft.update({where:{id},data:{fields,version:{increment:1}}});
+   }
+   // Keep exact JSON for subsequent file acknowledgements as well as the PUT.
+   if(Object.entries(fields).some(([key,value])=>key.endsWith('Position')&&value)){
+    const payload=JSON.stringify(fields);
+    await tx.$executeRaw`UPDATE "InspectionDraft" SET fields=${payload}::jsonb WHERE id=${id} AND fields IS DISTINCT FROM ${payload}::jsonb`;
    }
    return this.dto(await this.shared(actor,id,tx),actor);
   });}catch(e:any){if(e.code==='P2002')throw changed();throw e;}
