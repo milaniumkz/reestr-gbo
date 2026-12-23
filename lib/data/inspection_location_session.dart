@@ -23,31 +23,26 @@ class InspectionLocationSession {
   static bool validAddress(String value) =>
       value.trim().isNotEmpty && !value.trim().toUpperCase().startsWith('GPS');
 
-  Future<Position?> point({
-    bool allowPrompt = false,
-    bool retry = false,
-  }) async {
-    if (position != null) return position;
-    final pending = _positionRequest;
-    if (pending != null) {
-      final previous = await pending;
-      if (previous != null || !retry) return previous;
-    }
-    return _positionRequest ??= locate(allowPrompt)
-        .then((value) {
-          position ??= value;
-          return position;
-        })
-        .whenComplete(() {
-          _positionRequest = null;
-        });
+  // Only entering the form may start GPS. Keep the result even on failure.
+  Future<Position?> start() {
+    if (position != null) return Future.value(position);
+    return _positionRequest ??= _capture();
   }
 
-  Future<Position?> ready({
-    bool allowPrompt = false,
-    bool retry = false,
-  }) async {
-    final current = await point(allowPrompt: allowPrompt, retry: retry);
+  Future<Position?> _capture() async {
+    try {
+      final fix = await locate(true);
+      position ??= fix;
+    } catch (_) {
+      // Opening the draft again creates a new session for another attempt.
+    }
+    return position;
+  }
+
+  Future<Position?> point() async => position ?? await _positionRequest;
+
+  Future<Position?> ready() async {
+    final current = await point();
     if (current == null) return null;
     if (validAddress(address)) return current;
     try {

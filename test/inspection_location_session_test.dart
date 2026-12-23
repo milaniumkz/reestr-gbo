@@ -31,9 +31,11 @@ void main() {
           return 'Астана, улица Тест 1';
         },
       );
-      final a = session.ready(allowPrompt: true);
+      final start = session.start();
+      final a = session.ready();
       final b = session.point();
       pending.complete(point);
+      expect(await start, same(point));
       expect(await a, same(point));
       expect(await b, same(point));
       for (var n = 0; n < 10; n++) {
@@ -73,13 +75,14 @@ void main() {
           return 'Астана, улица Тест 1';
         },
       );
-      await expectLater(session.ready(allowPrompt: true), throwsStateError);
-      expect(await session.ready(allowPrompt: true, retry: true), same(point));
+      await session.start();
+      await expectLater(session.ready(), throwsStateError);
+      expect(await session.ready(), same(point));
       expect(locations, 1);
       expect(addresses, 2);
     },
   );
-  test('a legacy draft background lookup never asks for permission', () async {
+  test('only entering a draft without coordinates may request GPS', () async {
     final prompts = <bool>[];
     final session = InspectionLocationSession(
       locate: (allowed) async {
@@ -89,10 +92,11 @@ void main() {
       resolve: (_) async => '',
     );
     expect(await session.ready(), isNull);
-    expect(prompts, [false]);
-    // Only an explicit user retry may request permission when no saved point exists.
-    expect(await session.ready(allowPrompt: true, retry: true), isNull);
-    expect(prompts, [false, true]);
+    expect(prompts, isEmpty);
+    await session.start();
+    await session.start();
+    expect(await session.ready(), isNull);
+    expect(prompts, [true]);
   });
   test('each new inspection owns a separate location session', () async {
     var locations = 0;
@@ -103,8 +107,8 @@ void main() {
       },
       resolve: (_) async => 'Астана, улица Тест 1',
     );
-    await create().ready(allowPrompt: true);
-    await create().ready(allowPrompt: true);
+    await create().start();
+    await create().start();
     expect(locations, 2);
   });
   test('a GPS placeholder is never treated as a resolved address', () async {
@@ -118,7 +122,7 @@ void main() {
   });
 
   test(
-    'GPS timeout is not cached and parallel silent retries share a fix',
+    'GPS timeout never causes another request during the inspection',
     () async {
       final prompts = <bool>[];
       final session = InspectionLocationSession(
@@ -128,12 +132,12 @@ void main() {
         },
         resolve: (_) async => 'Астана, улица Тест 1',
       );
-      expect(await session.ready(allowPrompt: true), isNull);
+      expect(await session.start(), isNull);
       expect(await Future.wait([session.point(), session.ready()]), [
-        point,
-        point,
+        null,
+        null,
       ]);
-      expect(prompts, [true, false]);
+      expect(prompts, [true]);
     },
   );
   test('late GPS response preserves restored draft point', () async {
@@ -142,7 +146,7 @@ void main() {
       locate: (_) => pending.future,
       resolve: (_) async => '',
     );
-    final first = session.point();
+    final first = session.start();
     session.position = point;
     pending.complete(null);
     expect(await first, same(point));

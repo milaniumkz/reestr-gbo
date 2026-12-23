@@ -20,7 +20,7 @@ class HeldLocation extends GeolocatorPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
-    'optional GPS diagnostics never delay API headers and reuse one background refresh',
+    'API headers never request GPS even with previous diagnostic consent',
     () async {
       SharedPreferences.setMockInitialValues({
         'diagnosticLocationConsent': true,
@@ -34,26 +34,8 @@ void main() {
         expect(first['X-Location-State'], 'not_requested');
         await pumpEventQueue();
         await ClientTelemetry.headers();
-        expect(fake.calls, 1);
-        fake.result.complete(
-          Position(
-            latitude: 43.2,
-            longitude: 76.9,
-            timestamp: DateTime.now(),
-            accuracy: 5,
-            altitude: 0,
-            altitudeAccuracy: 0,
-            heading: 0,
-            headingAccuracy: 0,
-            speed: 0,
-            speedAccuracy: 0,
-          ),
-        );
-        await pumpEventQueue();
-        final next = await ClientTelemetry.headers();
-        expect(next['X-Location-State'], 'available');
-        expect(next['X-Location-Lat'], '43.2');
-        expect(fake.calls, 1);
+        expect(fake.calls, 0);
+        expect(first.containsKey('X-Location-Lat'), isFalse);
       } finally {
         GeolocatorPlatform.instance = original;
       }

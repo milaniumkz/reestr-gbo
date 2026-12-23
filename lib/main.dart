@@ -2419,25 +2419,24 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
   late InspectionLocationSession _inspectionLocation = _newInspectionLocation();
 
-  Future<void> _warmInspectionLocation({bool allowPrompt = false}) async {
+  Future<void> _warmInspectionLocation() async {
     final location = _inspectionLocation;
     final owner = currentUser?.id;
     final id = _localDraftId;
     try {
-      final fix = await location.point(allowPrompt: allowPrompt);
-      if (fix == null && allowPrompt) {
-        await Future<void>.delayed(const Duration(seconds: 2));
-      }
+      final fix = await location.start();
+      if (fix == null) return;
       if (!mounted ||
           currentUser?.id != owner ||
           _localDraftId != id ||
           !identical(location, _inspectionLocation)) {
         return;
       }
-      if (fix == null && !allowPrompt) return;
-      if (fix != null) {
-        await _persistInspectionRecovery(immediateRemote: true);
-        if (!mounted || !identical(location, _inspectionLocation)) return;
+      await _persistInspectionRecovery(immediateRemote: true);
+      if (!mounted ||
+          !identical(location, _inspectionLocation) ||
+          InspectionLocationSession.validAddress(location.address)) {
+        return;
       }
       try {
         await location.ready();
@@ -2463,10 +2462,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       'Не удалось получить координаты. Проверьте доступ к геолокации.',
     );
   }
-
-  Future<Position?> _ensureCurrentInspectionLocation({
-    bool allowPrompt = false,
-  }) => _inspectionLocation.point(allowPrompt: allowPrompt, retry: allowPrompt);
 
   void _adoptSavedInspectionLocation(InspectionSummary detail) {
     if (_inspectionLocation.position == null &&
@@ -2925,38 +2920,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       .replaceFirst(RegExp(r'^ApiException\(\d+\):\s*'), '')
       .replaceFirst('Exception: ', '');
 
-  Future<void> _askDiagnosticLocationConsent() async {
-    final consentPreferences = await SharedPreferences.getInstance();
-    if (consentPreferences.getBool('diagnosticLocationAsked') == true ||
-        !mounted ||
-        currentUser == null) {
-      return;
-    }
-    final allow = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Геолокация для технической поддержки'),
-        content: const Text(
-          'Разрешить сохранять координаты при входе и действиях в системе? Это поможет разобраться с ошибками и местом инспекции. Отказ не мешает входу.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Не сейчас'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Разрешить'),
-          ),
-        ],
-      ),
-    );
-    await consentPreferences.setBool('diagnosticLocationAsked', true);
-    if (allow == true) {
-      unawaited(ClientTelemetry.allowLocation().catchError((Object _) {}));
-    }
-  }
-
   Future<void> _passwordLogin() async {
     if (authBusy) return;
     if (authPassword.isEmpty) {
@@ -3118,7 +3081,6 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         !kIsWeb && await _restoreInspectionRecovery(intent: intent);
     if (mounted && currentUser?.id == user.id && intent == _inspectionIntent) {
       if (!recovered) go(_homeScreenForRoleCode(_roleCode));
-      unawaited(_askDiagnosticLocationConsent().catchError((Object _) {}));
     }
   }
 
@@ -3991,7 +3953,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
     }
     final position = !AppEnvironment.isDemo
-        ? await _ensureCurrentInspectionLocation()
+        ? await _inspectionLocation.point()
         : await _bestInspectionPosition();
     if (position == null) {
       throw StateError(
@@ -4775,7 +4737,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         if (draftInspectionId != null) {
           if (!await _restoreInspectionPoint()) return;
         }
-        if (await _ensureCurrentInspectionLocation(allowPrompt: true) == null) {
+        if (await _inspectionLocation.point() == null) {
           throw StateError(
             'Не удалось получить координаты. Проверьте доступ к геолокации.',
           );
@@ -5007,7 +4969,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         apiState = '';
       });
       _rememberInspectionNavigation();
-      unawaited(_warmInspectionLocation(allowPrompt: true));
+      unawaited(_warmInspectionLocation());
       await _persistInspectionRecovery();
     } finally {
       _startingInspection = false;
