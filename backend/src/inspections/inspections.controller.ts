@@ -101,8 +101,9 @@ export class InspectionsController {
     @Body("confirmed") confirmed?: boolean,
     @Body("draftId") draftId?:string,
     @Body("draftToken") draftToken?:string,
+    @Body("finishPosition") finishPosition?:unknown,
   ) {
-    return this.inspections.setStatus(user, id, status, confirmed,draftId,draftToken);
+    return this.inspections.setStatus(user, id, status, confirmed,draftId,draftToken,finishPosition);
   }
 
   @Post(":id/quality-review/claim")

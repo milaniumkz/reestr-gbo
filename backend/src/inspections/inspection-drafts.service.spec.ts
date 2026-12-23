@@ -153,7 +153,7 @@ describe('Recovering the first photo checkpoint',()=>{
   await save(original,0);
   const updated=await save(filled,0);
   expect(updated.version).toBe(2);
-  expect(updated.fields).toMatchObject(filled);
+  expect(updated.fields).toMatchObject({...filled,inspectionPosition:original.inspectionPosition});
   expect(f.db.auditLog.create).toHaveBeenCalled();
   expect((await save({...filled,inspectionPosition:original.inspectionPosition},1)).version).toBe(3);
   await expect(save({...filled,ownerName:'Other'},1)).rejects.toThrow();

@@ -1,3 +1,4 @@
+import { validPoint } from "./submission-radius";
 import {pendingAddress} from './inspection-address';
 import {BadRequestException,ConflictException,ForbiddenException,ServiceUnavailableException} from '@nestjs/common';
 import {Prisma} from '@prisma/client';
@@ -135,9 +136,13 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    const vehicleData={vin,plateNumber,normalizedPlate:plateNumber.replace(/[^0-9a-zA-Zа-яА-Я]/g,'').toUpperCase(),vinLast3:vin.slice(-3),make:input.vehicle.make?.trim()||'Не указано',model:input.vehicle.model?.trim()||'Не указано',year:year??null};
    const ownerData={userId:null,phone,fullName,address:ownerAddress,...identity};
    const cylinderData={serialNumber,manufacturer,shape,volumeLiters:input.cylinder.volumeLiters,reducerName,controlUnitName,producedAt,...period};
-   const address=current && current.lat===input.lat && current.lng===input.lng &&
+   const stored={latitude:current?.lat,longitude:current?.lng};
+   const start=validPoint(stored)?stored:fields.inspectionPosition;
+   const lat=validPoint(start)?start.latitude:input.lat;
+   const lng=validPoint(start)?start.longitude:input.lng;
+   const address=current && current.lat===lat && current.lng===lng &&
      current.address?.trim() && !/^GPS\b/i.test(current.address.trim()) ? current.address : pendingAddress;
-   const data={certificateNumber:number,...pair,lat:input.lat,lng:input.lng,address};
+   const data={certificateNumber:number,...pair,lat,lng,address};
    // A lost success response often causes the exact original draft save to
    // be repeated. After permission/version/lease/status guards and both row
    // locks above, an identical same-UUID save is already proved by the rows.
@@ -168,7 +173,7 @@ export async function saveInspectorDraft(db:PrismaService,actor:RequestUser,inpu
    if(cylinder)await tx.gasCylinder.update({where:{id:cylinder.id},data:cylinderData});
    else await tx.gasCylinder.create({data:{vehicleId:vehicle.id,...cylinderData}});
    const saved=current?await tx.inspection.update({where:{id:current.id},data}):await tx.inspection.create({data:{id:input.draftKey,organizationId:input.organizationId,vehicleId:vehicle.id,createdById:source.userId,status:'draft',requireApplicantPhotos:true,...data}});
-   await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.save',entity:'inspection',entityId:saved.id,metadata:{privateDraftId:input.draftKey,vehicleId:vehicle.id,previousVin:previous?.vin,vin,certificateNumber:number,continued:!!current,lat:input.lat,lng:input.lng,address,addressSource:address===pendingAddress?"pending":"stored"}}});
+   await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.save',entity:'inspection',entityId:saved.id,metadata:{privateDraftId:input.draftKey,vehicleId:vehicle.id,previousVin:previous?.vin,vin,certificateNumber:number,continued:!!current,lat,lng,address,addressSource:address===pendingAddress?"pending":"stored"}}});
    return saved.id;
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000}));
  }catch(e){

@@ -1,3 +1,4 @@
+import { validPoint } from "./submission-radius";
 import {isDeepStrictEqual} from 'node:util';
 import {activeDraftLease,draftBusy,editorName,leaseInclude,requireDraftLease,DRAFT_LEASE_MS,draftTokenHash} from './draft-lease';
 import {BadRequestException,ConflictException,ForbiddenException,Injectable,NotFoundException} from '@nestjs/common';
@@ -143,6 +144,9 @@ export class InspectionDraftsService {
      if(!isDeepStrictEqual(row.fields.inspectionPosition,(fields as any).inspectionPosition)){
       await tx.auditLog.create({data:{actorId:actor.sub,action:'inspection.draft.location_reconciled',entity:'inspection_draft',entityId:id,metadata:{previousPosition:row.fields.inspectionPosition??null,version:row.version}}});
      }
+    }
+    if(validPoint(row.fields.inspectionPosition)){
+     (fields as any).inspectionPosition=row.fields.inspectionPosition;
     }
     await this.open({...row,fields},tx);await this.renew(tx,actor,row,false,token);
     if(isDeepStrictEqual(row.fields,fields)&&input.version!==row.version)return this.dto(await this.shared(actor,id,tx),actor);

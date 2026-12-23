@@ -1,3 +1,4 @@
+import { checkRadius } from "./submission-radius";
 import { pendingAddress } from './inspection-address';
 import {requireLinkedDraftLease} from './draft-lease';
 import {saveInspectorDraft, InspectorDraftData} from './save-inspector-draft';
@@ -326,17 +327,19 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async setStatus(user: RequestUser | undefined, id: string, status: string, confirmed?: boolean, draftId?:string, draftToken?:string) {
+  async setStatus(user: RequestUser | undefined, id: string, status: string, confirmed?: boolean, draftId?:string, draftToken?:string, finishPosition?:unknown) {
     if (!["draft", "submitted", "quality_approved", "approved", "rejected", "blocked"].includes(status)) {
       throw new BadRequestException("Некорректный статус инспекции");
     }
     const existing = await this.assertInspectionAccess(id, user);
+    let comparison: ReturnType<typeof checkRadius> | undefined;
     if (status === "submitted") {
       if (!["draft", "rejected"].includes(existing.status)) {
         throw new BadRequestException("В контроль качества можно отправить только черновик или исправленную инспекцию");
       }
       const readiness = await this.readiness(id, user);
       if (!readiness.ready) throw new BadRequestException({ message: "Не хватает данных инспекции", missing: readiness.missing });
+      comparison = checkRadius(existing, finishPosition);
     }
     if (status === "quality_approved") {
       await this.claimQualityReview(user,id);
@@ -377,7 +380,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
     const inspection = await this.prisma.$transaction(async tx=>{
       if(status === "submitted" && user && !user.roles.includes("super_admin")) await requireLinkedDraftLease(tx,user,existing,draftId,draftToken);
       return tx.inspection.update({
-      where: { id, status: existing.status, ...(["quality_approved","rejected"].includes(status) && existing.status === "submitted" ? {qualityReviewerId:user?.sub} : {}), ...(status === "quality_approved" ? { qualityDocumentUploadedAt: existing.qualityDocumentUploadedAt, ...(existing.usesTwoCylinders?{secondQualityDocumentUploadedAt:existing.secondQualityDocumentUploadedAt}:{}) } : {}) },
+      where: { id, status: existing.status, ...(comparison ? {lat: existing.lat, lng: existing.lng} : {}), ...(["quality_approved","rejected"].includes(status) && existing.status === "submitted" ? {qualityReviewerId:user?.sub} : {}), ...(status === "quality_approved" ? { qualityDocumentUploadedAt: existing.qualityDocumentUploadedAt, ...(existing.usesTwoCylinders?{secondQualityDocumentUploadedAt:existing.secondQualityDocumentUploadedAt}:{}) } : {}) },
       data: {
         status: nextStatus,
         requireApplicantPhotos: status === "submitted" ? true : undefined,
@@ -413,6 +416,7 @@ export class InspectionsService implements OnModuleInit, OnModuleDestroy {
         entity: "inspection",
         entityId: inspection.id,
         metadata: {
+          ...(comparison ? {submissionLocation: comparison} : {}),
           previousStatus,
           status: inspection.status,
           requestedStatus: status,

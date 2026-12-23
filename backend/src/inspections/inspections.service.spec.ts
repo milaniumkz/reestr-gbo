@@ -406,7 +406,7 @@ describe('Inspection quality control workflow', () => {
     Object.assign(f.state,{usesTwoCylinders:true,secondCylinderSerial:'B',secondCylinderShape:'Цилиндрический'});
     for(const type of ['cylinder_label_2','cylinder_work_record_2','cylinder_inspection_report_2']) f.state.photos.push({id:type,type,objectKey:type,cylinderSerial:'B'});
     expect((await f.service.readiness('inspection_1',f.user('inspector'))).ready).toBe(true);
-    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted');
+    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted',undefined,undefined,undefined,{latitude:51.1,longitude:71.4});
     await f.service.uploadPhoto('inspection_1','certificate_document',{originalname:'first.pdf',buffer:Buffer.from('first-cert')},f.user('qc'));
     await expect(f.service.setStatus(f.user('qc'),'inspection_1','quality_approved',true)).rejects.toThrow('свидетельство второго баллона');
     await expect(f.service.uploadPhoto('inspection_1','certificate_document_2',{originalname:'second.pdf',buffer:Buffer.from('second-cert')},f.user('inspector'))).rejects.toThrow('Только контроль качества');
@@ -533,7 +533,7 @@ describe('Inspection quality control workflow', () => {
     expect(await f.service.certificateNumberAvailability('TEST-1','inspection_1',f.user('inspector'))).toEqual({available:true});
     await f.service.updateData(f.user('inspector'),'inspection_1',{vehicleId:'vehicle_1',certificateNumber:'TEST-1'});
     await f.service.uploadPhoto('inspection_1','gas_work_record',{originalname:'fixed.jpg',buffer:Buffer.from('photo')},f.user('inspector'));
-    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted');
+    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted',undefined,undefined,undefined,{latitude:51.1,longitude:71.4});
     expect(f.state.status).toBe('submitted');expect(f.state.requireApplicantPhotos).toBe(true);
   });
   it('lets only one quality employee claim an inspection and exposes who opened it', async () => {
@@ -567,17 +567,30 @@ describe('Inspection quality control workflow', () => {
     expect(f.state.photos.filter(p=>p.type.endsWith('record')||p.type.endsWith('report')).map(p=>p.objectKey)).toEqual(originals);
     await expect(f.service.uploadPhoto('inspection_1','tech_passport',{originalname:'passport.jpg',buffer:Buffer.from('photo')},f.user('qc2'))).rejects.toThrow('уже проверяет');
   });
+  it.each([0,999,1000,1000.01,1001])('checks submission at %s metres',async meters=>{
+    const f=fixture();
+    const finish={latitude:51.1+meters/6371008.8*180/Math.PI,longitude:71.4};
+    const send=f.service.setStatus(f.user('inspector'),'inspection_1','submitted',undefined,undefined,undefined,finish);
+    if(meters<=1000) await send;
+    else await expect(send).rejects.toThrow('1 000');
+    expect(f.state.status).toBe(meters<=1000?'submitted':'draft');
+  });
+  it.each([undefined,null,{latitude:91,longitude:71},{latitude:51,longitude:NaN}])('rejects invalid finish %j',async finish=>{
+    const f=fixture();
+    await expect(f.service.setStatus(f.user('inspector'),'inspection_1','submitted',undefined,undefined,undefined,finish)).rejects.toThrow('координат завершения');
+    expect(f.state.status).toBe('draft');
+  });
   it('accepts a point while resolution is pending', async () => {
     const f = fixture(); f.state.address = 'GPS: 51.100000, 71.400000';
     jest.spyOn(f.service as any, 'reverseGeocode').mockResolvedValue(undefined);
-    await f.service.setStatus(f.user('inspector'), 'inspection_1', 'submitted');
+    await f.service.setStatus(f.user('inspector'), 'inspection_1', 'submitted',undefined,undefined,undefined,{latitude:51.1,longitude:71.4});
     expect(f.state.status).toBe('submitted');
   });
 
   it('requires inspector -> uploaded certificate + confirmation -> leader -> registry',async()=>{
     const f=fixture();
     expect((await f.service.readiness('inspection_1',f.user('inspector'))).ready).toBe(true);
-    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted');
+    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted',undefined,undefined,undefined,{latitude:51.1,longitude:71.4});
     expect(f.certificates.issueForInspection).not.toHaveBeenCalled();
     await expect(f.service.setStatus(f.user('leader'),'inspection_1','approved')).rejects.toThrow('после подтверждения контроля качества');
     await expect(f.service.uploadPhoto('inspection_1','certificate_document',{originalname:'doc.pdf',buffer:Buffer.from('document')},f.user('inspector'))).rejects.toThrow('Только контроль качества');
@@ -631,7 +644,7 @@ describe('Inspection quality control workflow', () => {
     await expect(f.service.setStatus(f.user('inspector'),'inspection_1','submitted')).rejects.toThrow('только черновик');
     await f.service.setStatus(f.user('qc'),'inspection_1','rejected');
     expect(f.state.status).toBe('rejected');
-    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted');
+    await f.service.setStatus(f.user('inspector'),'inspection_1','submitted',undefined,undefined,undefined,{latitude:51.1,longitude:71.4});
     await expect(f.service.setStatus(f.user('qc'),'inspection_1','quality_approved',true)).rejects.toThrow('должен загрузить');
   });
   it('rejects submission of an incomplete inspector package',async()=>{
