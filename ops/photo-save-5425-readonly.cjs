@@ -12,9 +12,9 @@ const fs=require('node:fs'),path=require('node:path');const dotenv=require('/opt
 const disk=fs.statfsSync('/opt/reestr');const output=[event('BYTES_AVAILABLE','disk',now,Number(disk.bavail)*Number(disk.bsize))];
 const rows=await db.$transaction(async tx=>{
  await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await tx.$executeRawUnsafe("SET LOCAL statement_timeout='10s'");
- const user=await tx.user.findUnique({where:{phone:'+77003985425'},select:{id:true}});if(!user)return[event('ACCOUNT_NOT_FOUND','account',now)];
+ const user=await tx.user.findUnique({where:{phone:'+77003115010'},select:{id:true}});if(!user)return[event('ACCOUNT_NOT_FOUND','account',now)];
  const result=[event('ACCOUNT_FOUND','account',now)];
- const grant=await tx.auditLog.findFirst({where:{action:'inspector.identity.support_session_grant',metadata:{path:['requestId'],equals:'owner-request-identity-5425-once-20261218'}},select:{entityId:true}});
+ const grant=null;
  const events=await tx.technicalEvent.findMany({where:{actorId:user.id,createdAt:{gte:new Date(now.getTime()-2*3600000)},OR:[{action:{contains:'inspection-drafts'}},{action:{contains:'inspections'}}]},orderBy:{createdAt:'desc'},take:100,select:{action:true,createdAt:true,details:true,sessionId:true,objectId:true,problemId:true,appVersion:true}});
  if(!events.length)result.push(event('NO_RECENT_EVENTS','account',now));
  result.push(event('REMOTE_GET_SUCCESSES','draft',now,events.filter(e=>/^GET /.test(e.action)&&e.action.includes('inspection-drafts')&&Number(e.details?.statusCode)<400).length));
@@ -31,7 +31,7 @@ const rows=await db.$transaction(async tx=>{
   for(const code of classify(String(e.details?.message||'')+' '+String(e.details?.reasonCode||'')))result.push(event(code,component,e.createdAt));
   if(e.problemId){const p=await tx.technicalProblem.findUnique({where:{id:e.problemId},select:{code:true,details:true}});for(const code of classify(String(p?.details?.code||'')+' '+String(p?.details?.message||'')+' '+String(p?.code||'')))result.push(event(code,component,e.createdAt));}
  }
- const sourceCase=grant?await tx.technicalEvent.findFirst({where:{actorId:user.id,sessionId:grant.entityId,createdAt:{gte:new Date('2026-12-18T10:10:00Z'),lte:new Date('2026-12-18T10:45:00Z')},action:{contains:'inspection-drafts'},details:{path:['statusCode'],equals:409}},orderBy:{createdAt:'desc'},select:{objectId:true}}):null;
+ const sourceCase=failed.find(e=>e.objectId && e.action.includes('inspection-drafts'));
  if(sourceCase?.objectId){
   result.push(event('SOURCE_CASE_IDENTIFIED','draft',now));
   const business=await tx.inspection.findUnique({where:{id:sourceCase.objectId},select:{status:true,photos:{where:{type:'cylinder_label'},orderBy:{createdAt:'desc'},take:1,select:{objectKey:true,checksum:true,createdAt:true}}}});
