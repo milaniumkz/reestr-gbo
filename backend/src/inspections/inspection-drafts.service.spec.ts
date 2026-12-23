@@ -10,6 +10,7 @@ function fixture(){
   create:jest.fn(async({data}:any)=>{if(row)throw Object.assign(new Error('exists'),{code:'P2002'});row={...data,version:1,files:{},updatedAt:new Date()};return structuredClone(row)}),
   updateMany:jest.fn(async({where,data}:any)=>{if(!row||row.id!==where.id||row.userId!==where.userId||row.version!==where.version)return{count:0};row={...row,...data,version:row.version+1};return{count:1}}),
   findMany:jest.fn(async()=>row?[row]:[]),deleteMany:jest.fn(async({where}:any)=>{if(row?.id===where.id&&row.userId===where.userId)row=null;return{count:1}})},inspection:{create:jest.fn(),update:jest.fn()}};
+ db.$executeRaw=jest.fn(async()=>0);
  db.$queryRaw=jest.fn(async()=>[]);
  db.$transaction=jest.fn(async(fn:any)=>fn(db));
  db.session={findUnique:jest.fn(async({where}:any)=>({id:where.id,userId:where.id==='session-a'?actor.sub:'inspector-b',expiresAt:new Date(Date.now()+3600000),user:{isBlocked:false,mustChangePassword:false}}))};
@@ -141,4 +142,41 @@ describe('Private server inspection drafts',()=>{
  it('does not store a rejected photo or update its draft',async()=>{const f=fixture();await f.create();f.moderation.check.mockRejectedValue(new Error('screen detected'));await expect(f.service.upload(actor,id,'primary_cylinder',1,{buffer:Buffer.from('screen'),originalname:'x.jpg',mimetype:'image/jpeg'})).rejects.toThrow('screen detected');expect(f.storage.putObject).not.toHaveBeenCalled();expect(f.db.inspectionDraft.updateMany).not.toHaveBeenCalled();});
  it('lists drafts only in the authenticated owner namespace and removes only that owner record',async()=>{const f=fixture();await f.create();await f.service.list(actor);expect(f.db.inspectionDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{organization:expect.objectContaining({members:{some:{userId:actor.sub,role:{in:['inspector','inspection_org']}}}})}}));await f.service.remove(actor,id);await expect(f.service.detail(actor,id)).rejects.toThrow('не найден');});
  it('attaches staged originals through normal inspection authorization and screening',async()=>{const draft:any={assertEditable:jest.fn(async()=>{}),file:jest.fn(async()=>({file:{name:'tag.jpg',mime:'image/jpeg'},buffer:Buffer.from('original')}))};const inspections:any={uploadPhoto:jest.fn(async()=>({ok:true}))};const controller=new InspectionDraftsController(draft,inspections);await controller.attach(actor,id,'inspection-id',{type:'primary_cylinder',lat:43,lng:76});expect(inspections.uploadPhoto).toHaveBeenCalledWith('inspection-id','cylinder_label',expect.objectContaining({buffer:Buffer.from('original')}),actor,{lat:43,lng:76,draftId:id,draftToken:undefined});});
+});
+describe('Recovering the first photo checkpoint',()=>{
+ const token='99999999-9999-4999-8999-999999999999';
+ const original={screen:15,ownerName:'',inspectionCertificateNumber:'123',inspectionPosition:{latitude:51,longitude:71}};
+ const filled={...original,screen:18,ownerName:'Test',inspectionPosition:{latitude:51.001,longitude:71}};
+ it('recovers the same editor after a lost response, without creating a duplicate',async()=>{
+  const f=fixture();
+  const save=(fields:any,version:number)=>f.service.save(actor,id,{organizationId:org,version,fields},token);
+  await save(original,0);
+  const updated=await save(filled,0);
+  expect(updated.version).toBe(2);
+  expect(updated.fields).toMatchObject(filled);
+  expect(f.db.auditLog.create).toHaveBeenCalled();
+  expect((await save({...filled,inspectionPosition:original.inspectionPosition},1)).version).toBe(3);
+  await expect(save({...filled,ownerName:'Other'},1)).rejects.toThrow();
+  await expect(save({...filled,inspectionPosition:null},1)).rejects.toThrow();
+  await expect(save({...filled,screen:15},1)).rejects.toThrow();
+  await expect(f.service.save(actor,id,{organizationId:org,version:1,fields:filled},id)).rejects.toThrow();
+ });
+});
+it('keeps the same GPS literals on field and first photo acknowledgements',async()=>{
+ const f=fixture(),position={latitude:51.12345678901234,longitude:71.34567890123456};
+ const fields={...f.fields,inspectionPosition:position};
+ let payload='';
+ f.db.$executeRaw.mockImplementation(async(_:any,value:string)=>{payload=value;return 1});
+ f.db.$queryRaw.mockImplementation(async(sql:TemplateStringsArray)=>sql[0].includes('fields::text')&&payload?[{payload}]:[]);
+ const read=f.db.inspectionDraft.findFirst.getMockImplementation();
+ f.db.inspectionDraft.findFirst.mockImplementation(async(q:any)=>{
+  const row=await read(q);
+  if(row?.fields?.inspectionPosition)row.fields.inspectionPosition.latitude+=1e-14;
+  return row;
+ });
+ const saved=await f.service.save(actor,id,{organizationId:org,version:0,fields});
+ expect(saved.fields.inspectionPosition).toEqual(position);
+ const uploaded=await f.service.upload(actor,id,'primary_cylinder',saved.version,{buffer:Buffer.from('test'),originalname:'test.jpg',mimetype:'image/jpeg'});
+ expect(uploaded.fields.inspectionPosition).toEqual(position);
+ expect(uploaded.files.primary_cylinder.checksum).toBeTruthy();
 });
