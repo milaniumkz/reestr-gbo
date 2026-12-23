@@ -112,14 +112,7 @@ void main() {
         await tester.tap(find.text('Сменить пароль и войти'));
         await tester.pumpAndSettle();
         expect(changed, 1);
-        if (role == 'inspection_org') {
-          expect(
-            find.text('Геолокация для технической поддержки'),
-            findsOneWidget,
-          );
-          await tester.tap(find.text('Не сейчас'));
-          await tester.pumpAndSettle();
-        }
+        expect(find.text('Геолокация для технической поддержки'), findsNothing);
         expect(prefs.getString('accessToken'), 'new');
         expect(find.text('Обязательная смена пароля'), findsNothing);
         expect(tester.takeException(), isNull);
