@@ -69,6 +69,9 @@ void main() {
         },
         resolve: (_) async => 'Астана, улица Тест 1',
       );
+      expect(await session.point(), isNull);
+      expect(requests, 0);
+      await session.start();
       expect((await session.ready())!.heading, 0);
       await session.ready();
       expect(requests, 1);
