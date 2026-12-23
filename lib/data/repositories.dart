@@ -748,10 +748,12 @@ class InspectionRepository {
     String status, {
     bool? confirmed,
     String? draftId,
+    Map<String, double>? finishPosition,
   }) async {
     final response = await _api.patchJson('/inspections/$inspectionId/status', {
       'status': status,
       'confirmed': ?confirmed,
+      'finishPosition': ?finishPosition,
       'draftId': ?draftId,
       if (draftId != null) 'draftToken': _api.draftEditorTokens[draftId],
     });
@@ -763,6 +765,7 @@ class InspectionRepository {
   Future<InspectionSummary> submitToQuality(
     String id, {
     String? draftId,
+    Map<String, double>? finishPosition,
   }) async {
     bool confirmed(InspectionSummary item) =>
         item.id == id && qualityInspectionStatuses.contains(item.status);
@@ -771,6 +774,7 @@ class InspectionRepository {
         id,
         'submitted',
         draftId: draftId,
+        finishPosition: finishPosition,
       ).timeout(_statusLimit);
       if (confirmed(result)) return result;
     } catch (error, stack) {

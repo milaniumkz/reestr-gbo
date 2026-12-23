@@ -4257,6 +4257,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         currentUser?.id == ownerAtClick &&
         _localDraftId == draftAtClick;
     setState(() => _inspectionSubmitting = true);
+    Future<Position?>? finishRequest;
     Future<void> submitOnce() async {
       if (_editingQualityInspection) {
         final id = await _ensureInspectionDraft();
@@ -4324,9 +4325,26 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         _goToMissingInspectionStep(message);
         return;
       }
+      final finish = await (finishRequest ??= _tryCurrentPosition());
+      if (!mounted ||
+          currentUser?.id != owner ||
+          _inspectionIntent != intentAtClick ||
+          _localDraftId != privateId ||
+          (retryInPlace && !stillOnTheSameReview())) {
+        return;
+      }
+      if (finish == null) {
+        throw StateError(
+          'Ошибка: не удалось определить место завершения инспекции. Разрешите геолокацию и повторите отправку.',
+        );
+      }
       final confirmed = await repositories.inspections.submitToQuality(
         inspectionId,
         draftId: _localDraftId,
+        finishPosition: {
+          'latitude': finish.latitude,
+          'longitude': finish.longitude,
+        },
       );
       if (!mounted || currentUser?.id != owner) return;
       await _finishQualitySubmission(owner, privateId, confirmed);
