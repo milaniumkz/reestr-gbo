@@ -12,9 +12,12 @@ ssh "$server" "cd /opt/reestr/app; sha256sum -c '$remote/inputs.sha256'"
 rsync -az backend/dist/ "$server:$remote/dist/"
 rsync -az backend/src/ "$server:$remote/src/"
 scp ops/backup-reestr.sh "$server:$remote/backup.sh"
+scp ops/backend-patch-idle-gate.py "$server:$remote/backend-patch-idle-gate.py"
 ssh "$server" "bash -s -- '$remote' '$commit'" <<'REMOTE'
 set -euo pipefail
 staged="$1"; commit="$2"; app=/opt/reestr/app
+# Check before backup to avoid unnecessary work during active inspections.
+python3 -I -B "$staged/backend-patch-idle-gate.py"
 BACKUP_SCOPE=database bash "$staged/backup.sh"
 backup="/opt/reestr/backups/backend-patch-$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m700 "$backup"
@@ -23,6 +26,8 @@ sha256sum "$app/build/web/release.json" > "$staged/preserved.sha256"
 if [[ -f "$app/build/web/downloads/ersi-gbo.apk" ]]; then
  sha256sum "$app/build/web/downloads/ersi-gbo.apk" >> "$staged/preserved.sha256"
 fi
+# Recheck immediately before code swap. No restart on a denied guard.
+python3 -I -B "$staged/backend-patch-idle-gate.py"
 rollback() {
  status=$?
  if [[ "$status" != 0 ]]; then
