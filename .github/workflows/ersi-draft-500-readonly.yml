@@ -1,7 +1,7 @@
-name: ERSI Dec 23 fixed-window incident (read-only)
+name: ERSI current release marker (read-only)
 on:
   push:
-    branches: ['ops/ersi-draft-incident-readonly-20261223']
+    branches: ['ops/ersi-release-fingerprint-readonly-20261224']
 permissions:
   contents: read
 concurrency:
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   observe:
-    if: github.ref == 'refs/heads/ops/ersi-draft-incident-readonly-20261223'
+    if: github.ref == 'refs/heads/ops/ersi-release-fingerprint-readonly-20261224'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 6
@@ -43,7 +43,7 @@ jobs:
             -in "$d/aggregate.json" -out "$RUNNER_TEMP/ersi-draft-aggregate.der" report-recipient.pem
       - uses: actions/upload-artifact@v4
         with:
-          name: ersi-incident-readonly-encrypted
+          name: ersi-release-marker-encrypted
           path: ${{ runner.temp }}/ersi-draft-aggregate.der
           if-no-files-found: error
           retention-days: 1
