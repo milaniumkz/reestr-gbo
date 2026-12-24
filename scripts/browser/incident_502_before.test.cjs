@@ -13,7 +13,7 @@ async function device(owner){const c=await browser.newContext();await c.addInitS
  if(leaseAction)value=leaseAction[2]==='release'?{ok:true}:rows.get(leaseAction[1]);
  const m=path.match(/^\/inspection-drafts\/([^/]+)(?:\/files\/([^/]+))?$/);
  if(m){const id=m[1],type=m[2],old=rows.get(id);
-  if(method==='PUT'&&++attempts<=3)return route.fulfill({status:502,json:{message:'Synthetic gateway failure before commit'}});
+  if(method==='PUT'&&++attempts<=3)return route.fulfill({status:502,contentType:'text/html',body:'<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>'});
   if(method==='PUT'){const body=r.postDataJSON();if((old&&old.userId!==owner)||(old?.version||0)!==body.version){status=409;value={message:'Changed on another device'};}else{value={id,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:body.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(id,value);}}
   else if(!old||old.userId!==owner){status=404;value={message:'Not found'};}
   else if(type&&method==='GET'){return route.fulfill({status:200,contentType:'application/octet-stream',body:blobs.get(id+'/'+type)});}

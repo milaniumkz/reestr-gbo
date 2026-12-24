@@ -26,10 +26,10 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
     else if(m[3]){assert.equal(m[3],business.id);value={id:'attached'};}
     else if(m[2]&&method==='GET')return route.fulfill({body:blobs.get(m[2]),contentType:'application/octet-stream'});
     else if(m[2]&&method==='POST'){
-     if(!shared && m[2]==='primary_cylinder' && !firstPhotoBefore){firstPhotoBefore=true;return route.fulfill({status:502,json:{message:'Synthetic gateway failure before photo commit'}});}
+     if(!shared && m[2]==='primary_cylinder' && !firstPhotoBefore){firstPhotoBefore=true;return route.fulfill({status:502,contentType:'text/html',body:'<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>'});}
      const raw=req.postDataBuffer(),boundary=req.headers()['content-type'].match(/boundary=(.*)/)[1],start=raw.indexOf(Buffer.from('filename=')),begin=raw.indexOf(Buffer.from('\r\n\r\n'),start)+4,end=raw.lastIndexOf(Buffer.from('\r\n--'+boundary));const bytes=raw.subarray(begin,end);
      const version=Number(raw.toString('latin1').match(/name="version"\r\n\r\n(\d+)/)[1]);assert.equal(version,old.version);blobs.set(m[2],bytes);value={...old,version:old.version+1,files:{...old.files,[m[2]]:{name:m[2]+'.jpg',checksum:createHash('sha256').update(bytes).digest('hex')}}};rows.set(m[1],value);photoWrites.set(m[2],(photoWrites.get(m[2])||0)+1);
-     if(!shared && m[2]==='primary_cylinder' && !firstPhotoAfter){firstPhotoAfter=true;return route.fulfill({status:502,json:{message:'Synthetic gateway failure after photo commit'}});}
+     if(!shared && m[2]==='primary_cylinder' && !firstPhotoAfter){firstPhotoAfter=true;return route.fulfill({status:502,contentType:'text/html',body:'<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>'});}
     }else value=old;
    }
    if((path==='/vehicles'&&method==='POST')||(path==='/inspections'&&method==='POST')||path.endsWith('/data'))legacyWrites++;
@@ -37,12 +37,12 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
     const b=req.postDataJSON();saves++;assert.equal(b.draftKey,key);assert.equal(b.draftVersion,rows.get(key).version);assert.equal(b.vehicle.vin,'VIN-CORRECTED');assert.equal(b.cylinder.serialNumber,'33324');
     if(linked)assert.equal(b.inspectionId,legacy);
     assert(rows.get(key).files.primary_cylinder,'business save must start with original photo already staged');
-    if(!linked && saves===1)return route.fulfill({status:502,json:{message:'Synthetic gateway failure before business commit'}});
+    if(!linked && saves===1)return route.fulfill({status:502,contentType:'text/html',body:'<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>'});
     if(!business){
      businessCreates++;
      business={id:linked?legacy:key,organizationId:org,createdById:shared?'original-inspector':'inspector',status:'draft',certificateNumber:'777',vehicleId:'stable-vehicle',lat:51.1,lng:71.4,address:'Астана, улица Тест 1',vehicle:{id:'stable-vehicle',...b.vehicle,owners:[b.owner],cylinders:[b.cylinder]},photos:[]};
     }
-    if(linked && saves===1)return route.fulfill({status:502,json:{message:'Synthetic gateway failure after business commit'}});value=business;
+    if(linked && saves===1)return route.fulfill({status:502,contentType:'text/html',body:'<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>'});value=business;
    }
    if(path===`/inspections/${legacy}`||path===`/inspections/${key}`)value=business||{id:legacy,vehicleId:'stable-vehicle',certificateNumber:'777',status:'draft',lat:51.1,lng:71.4,address:'Астана, улица Тест 1'};
    if(path.endsWith('/readiness'))value={ready:true,missing:[]};
@@ -53,7 +53,7 @@ const org='22222222-2222-4222-8222-222222222222', key='11111111-1111-4111-8111-1
     if(next==='approved')business.certificate={number:'777',issuedAt:'2026-12-14T07:00:00.000Z'};
     // Each state transition is applied before losing its response. The client
     // must verify by reading the same record, not issue another status write.
-    return route.fulfill({status:502,json:{message:'Synthetic gateway failure after status commit'}});
+    return route.fulfill({status:502,contentType:'text/html',body:'<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>'});
    }
    if(path.endsWith('/quality-review/claim')){business.qualityReviewerId='inspector';business.qualityDocumentUploadedAt=new Date().toISOString();business.photos=[{id:'certificate-scan',type:'certificate_document'}];value=business;}
    await route.fulfill({status,json:value});

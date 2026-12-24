@@ -4,7 +4,7 @@ import 'package:reestr_ts_demo/data/draft_write_recovery.dart';
 
 void main() {
   const base = <String, dynamic>{'screen': 20, 'localDraftId': 'draft', 'organizationId': 'org', 'ownerName': 'stable fixture'};
-  const edited = <String, dynamic>{...base, 'ownerName': 'new local fixture'};
+  final edited = <String, dynamic>{...base, 'ownerName': 'new local fixture'};
   const original = <String, String>{'primary_vehicle': 'fixture-original-sha'};
   const nextPhoto = <String, String>{...original, 'primary_tech': 'fixture-first-photo-sha'};
   const gateway = ApiException(502, 'synthetic upstream failure');
