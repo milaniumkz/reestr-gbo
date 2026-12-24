@@ -248,10 +248,24 @@ class ApiClient {
   };
 
   Map<String, dynamic> _decode(http.Response response) {
-    final decoded = response.body.isEmpty
-        ? <String, dynamic>{}
-        : jsonDecode(response.body);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    final failed = response.statusCode < 200 || response.statusCode >= 300;
+    final Object? decoded;
+    try {
+      decoded = response.body.isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(response.body);
+    } on FormatException {
+      if (!failed) rethrow;
+      // A gateway may send an HTML error page while the connection is weak.
+      // Keep the status for draft recovery; do not surface proxy markup.
+      throw ApiException(
+        response.statusCode,
+        response.statusCode >= 500
+            ? 'Сервер недоступен, попробуйте ещё раз'
+            : 'Не удалось выполнить действие',
+      );
+    }
+    if (failed) {
       throw ApiException(
         response.statusCode,
         _errorMessage(decoded),
