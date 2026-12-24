@@ -1,0 +1,92 @@
+name: ERSI isolated incident 502 and conflict fixtures
+on:
+  push:
+    branches: ['ops/ersi-synthetic-502-20261224']
+permissions:
+  contents: read
+concurrency:
+  group: ersi-synthetic-502-20261224
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      NEXT_TELEMETRY_DISABLED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.1"
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test test/incident_502_synthetic_test.dart test/draft_write_recovery_test.dart test/draft_transport_retry_test.dart
+      - run: flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production
+      - run: npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+      - name: Intercepted local browser scenarios
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+          INSPECTION_TEST_ORIGIN: http://127.0.0.1:8797
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/ersi-browser/node_modules"
+          python3 -m http.server 8797 --bind 127.0.0.1 --directory build/web >"$RUNNER_TEMP/http.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 50); do
+            if curl -fsS "$INSPECTION_TEST_ORIGIN/" -o /dev/null; then break; fi
+            sleep .1
+          done
+          kill -0 "$server_pid"
+          failures=0
+          for name in incident_502_before incident_502_after draft_explicit_retry; do
+            echo "--- Local synthetic scenario: $name ---"
+            timeout 180 node "scripts/browser/$name.test.cjs" || failures=$((failures+1))
+          done
+          exit "$failures"
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: draft_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: migration_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgresql://draft_test:isolated_test_only@127.0.0.1:5432/migration_test
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      DRAFT_MIGRATION_TEST: isolated-only
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx prisma migrate deploy
+      - run: npm run prisma:generate
+      - run: npm test -- --runInBand src/inspections/inspection-drafts.service.spec.ts src/inspections/save-inspector-draft.spec.ts
+      - run: npx tsx scripts/test-atomic-draft.ts
