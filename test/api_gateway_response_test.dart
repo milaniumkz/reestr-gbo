@@ -6,7 +6,7 @@ import 'package:reestr_ts_demo/data/draft_transport_retry.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final status in [503, 504]) {
+  for (final status in [502, 503, 504]) {
     test(
       'HTML gateway $status retains status and permits draft retry',
       () async {
