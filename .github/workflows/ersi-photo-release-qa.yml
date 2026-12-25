@@ -1,0 +1,122 @@
+name: ERSI exact photo release candidates regression (isolated)
+on:
+  push:
+    branches: ['ops/ersi-photo-release-qa-20261225']
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: draft_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: migration_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://draft_test:isolated_test_only@127.0.0.1:5432/migration_test
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      DRAFT_MIGRATION_TEST: isolated-only
+      PHOTO_KEY_CANDIDATE: '1'
+      NEXT_TELEMETRY_DISABLED: "1"
+      MEDIA_SIGNING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: d4b9cfa79a68bf99089357b66758607362a0e3b5
+          fetch-depth: 2
+          persist-credentials: false
+          path: product
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: product/backend/package-lock.json
+      - name: Verify exact source and compile
+        run: |
+          set -euo pipefail
+          cd product
+          test "$(git rev-parse HEAD)" = d4b9cfa79a68bf99089357b66758607362a0e3b5
+          test "$(git rev-parse HEAD^)" = 6fab445b61f5d21c019985e54d966e734643f47e
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = backend/src/inspections/inspection-drafts.service.ts
+          cd backend
+          npm ci
+          npx prisma migrate deploy
+          npm run prisma:generate
+          npm run build
+          # The fixture imports the exact old source for rollback verification.
+          cp ../../fixture/photo-fault-boundaries.ts scripts/photo-fault-boundaries.ts
+          git show HEAD^:backend/src/inspections/inspection-drafts.service.ts > src/inspections/inspection-drafts.baseline-fixture.ts
+          npx tsx scripts/photo-fault-boundaries.ts
+          rm src/inspections/inspection-drafts.baseline-fixture.ts scripts/photo-fault-boundaries.ts
+      - name: Existing backend regression suite
+        working-directory: product/backend
+        env:
+          # Match existing CI: unit tests must not access an external DB.
+          DATABASE_URL: ""
+        run: npm test -- --runInBand
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      PHOTO_408_CANDIDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+          fetch-depth: 2
+          persist-credentials: false
+          path: product
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+          cache: true
+      - name: Exact source full Flutter regression, build and browser test
+        run: |
+          set -euo pipefail
+          cd product
+          test "$(git rev-parse HEAD)" = 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+          test "$(git rev-parse HEAD^)" = 515ddb84ad9c4c3134070dcd2c2629408892e6e0
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = lib/data/draft_write_recovery.dart
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+          node --test scripts/web_startup.test.cjs scripts/identity_camera_readiness.test.cjs scripts/web_release_worker.test.cjs
+          python3 scripts/check_localization.py
+          cp ../fixture/photo-408-readback-test.dart test/photo_408_readback_test.dart
+          cp ../fixture/photo-408-after.test.cjs scripts/browser/photo_408_after.test.cjs
+          flutter test --dart-define=PHOTO_408_CANDIDATE=true test/photo_408_readback_test.dart test/draft_write_recovery_test.dart test/draft_transport_retry_test.dart
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
+          python3 scripts/stamp_web_frontend.py "$(git rev-parse HEAD)"
+          npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+          export NODE_PATH="$RUNNER_TEMP/ersi-browser/node_modules" CHROMIUM_PATH=/usr/bin/google-chrome INSPECTION_TEST_ORIGIN=http://127.0.0.1:8797
+          python3 -m http.server 8797 --bind 127.0.0.1 --directory build/web >"$RUNNER_TEMP/http.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 50); do
+            if curl -fsS "$INSPECTION_TEST_ORIGIN/" -o /dev/null; then break; fi
+            sleep .1
+          done
+          kill -0 "$server_pid"
+          timeout 240 node scripts/browser/photo_408_after.test.cjs
