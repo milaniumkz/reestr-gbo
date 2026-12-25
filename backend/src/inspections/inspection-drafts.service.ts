@@ -2,7 +2,7 @@ import { validPoint } from "./submission-radius";
 import {isDeepStrictEqual} from 'node:util';
 import {activeDraftLease,draftBusy,editorName,leaseInclude,requireDraftLease,DRAFT_LEASE_MS,draftTokenHash} from './draft-lease';
 import {BadRequestException,ConflictException,ForbiddenException,Injectable,NotFoundException} from '@nestjs/common';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {PrismaService} from '../prisma/prisma.service';
 import {StorageService} from '../storage/storage.service';
 import {RequestUser} from '../common/current-user';
@@ -174,7 +174,9 @@ export class InspectionDraftsService {
    if(current.version!==version)throw changed();
    const files=current.files as Record<string,DraftFile>;
    const matching=files[type]?.checksum===checksum?files[type]:null;
-   const objectKey=matching?.objectKey??`inspection-drafts/${current.userId}/${id}/${randomUUID()}`;
+   // A rollback can leave physical bytes. Reuse only the same editor, revision, slot and checksum.
+   const attemptKey=createHash('sha256').update(JSON.stringify([actor.sub,version,type,checksum])).digest('hex');
+   const objectKey=matching?.objectKey??`inspection-drafts/${current.userId}/${id}/${attemptKey}`;
    // Only the request that owns this revision can write physical storage.
    if(!matching)await this.storage.putObject({key:objectKey,body:file.buffer,createdById:actor.sub},tx);
    const next={...files,[type]:{objectKey,name:file.originalname.slice(0,200),checksum,mime:file.buffer.subarray(0,5).toString()==='%PDF-'?'application/pdf':'application/octet-stream',verification:{moderationStatus:verification.moderationStatus,moderationReason:verification.moderationReason??null,moderationModel:verification.moderationModel??null}}};
