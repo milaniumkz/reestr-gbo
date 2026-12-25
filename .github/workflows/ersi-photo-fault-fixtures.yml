@@ -1,0 +1,66 @@
+name: ERSI exact backend photo fault boundaries (isolated)
+on:
+  push:
+    branches: ['ops/ersi-photo-fault-fixtures-20261225']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ['baseline','proposed']
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: draft_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: migration_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://draft_test:isolated_test_only@127.0.0.1:5432/migration_test
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      DRAFT_MIGRATION_TEST: isolated-only
+      PHOTO_KEY_CANDIDATE: ${{ matrix.candidate == 'proposed' && '1' || '0' }}
+      NEXT_TELEMETRY_DISABLED: "1"
+      MEDIA_SIGNING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: 6fab445b61f5d21c019985e54d966e734643f47e
+          persist-credentials: false
+          path: exact-product
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: exact-product/backend/package-lock.json
+      - name: Apply optional local test-only candidate
+        run: |
+          set -euo pipefail
+          cd exact-product
+          test "$(git rev-parse HEAD)" = 6fab445b61f5d21c019985e54d966e734643f47e
+          if [ "$PHOTO_KEY_CANDIDATE" = 1 ]; then
+            git apply --check ../fixture/draft-photo-idempotent-key.patch
+            git apply ../fixture/draft-photo-idempotent-key.patch
+          fi
+          cp ../fixture/photo-fault-boundaries.ts backend/scripts/photo-fault-boundaries.ts
+      - run: npm ci
+        working-directory: exact-product/backend
+      - run: npx prisma migrate deploy && npm run prisma:generate
+        working-directory: exact-product/backend
+      - run: npm test -- --runInBand src/inspections/inspection-drafts.service.spec.ts src/inspections/save-inspector-draft.spec.ts
+        working-directory: exact-product/backend
+      - run: npx tsx scripts/photo-fault-boundaries.ts 
+        working-directory: exact-product/backend
