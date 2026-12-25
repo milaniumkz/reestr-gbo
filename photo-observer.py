@@ -255,9 +255,9 @@ import hashlib,hmac
 START=dt.datetime(2026,12,24,9,tzinfo=UTC)
 END=START+dt.timedelta(hours=1)
 AFTER=dt.datetime(2026,12,25,4,tzinfo=UTC)
-SOURCES={'nginx','backend_file','backend_error_file','backend_journal'}
+SOURCES={'nginx','nginx_error','backend_file','backend_error_file','backend_journal'}
 META={'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT','SOURCE_TIMEOUT'}
-COVERAGE={'before','hour','after','later','untimed'}
+COVERAGE={'before','hour','after','later','untimed','local_timezone_inferred'}
 SLOTS=set('primary_cylinder primary_vehicle primary_tech cylinder_label_2 tech_passport_back applicant_application applicant_questionnaire gas_work_record cylinder_work_record gas_inspection_report cylinder_inspection_report cylinder_work_record_2 cylinder_inspection_report_2 certificate_document certificate_document_2'.split())
 UUID=r'[a-f\d-]{36}'
 DRAFT=re.compile(r'^/api/v1/inspection-drafts/('+UUID+r')(?:/(.*))?/?$',re.I)
@@ -267,6 +267,19 @@ OPS={'draft-upload','draft-read','draft-save','draft-detail','attach','claim','h
 PHOTO={'draft-upload','draft-read','inspection-photo','photo-read','photo-rotate','photo-review','photo-review-status','photo-other'}
 REASONS={'DRAFT_IN_USE','DRAFT_LEASE_REQUIRED','DRAFT_DELIVERED','DRAFT_VERSION_CONFLICT','PHOTO_SAVE_FAILED','PHOTO_READ_FAILED','ENOSPC','ENOMEM'}
 STATES={'active','inactive','failed','activating','deactivating','reloading'}
+ERROR_REQUEST=re.compile(r'request: "(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) ([^ "]*) HTTP/[0-9.]+"')
+GATEWAY=(
+ ('CLIENT_BODY_TIMEOUT',re.compile(r'client timed out.*while reading client request body',re.I)),
+ ('CLIENT_HEADER_TIMEOUT',re.compile(r'client timed out.*while reading client request headers?',re.I)),
+ ('CLIENT_BODY_CLOSED',re.compile(r'client prematurely closed (?:connection|stream).*while reading client request body',re.I)),
+ ('UPSTREAM_TIMEOUT',re.compile(r'upstream timed out|upstream request timeout',re.I)),
+ ('UPSTREAM_REFUSED',re.compile(r'connect\(\) failed \(111: Connection refused\)|no live upstreams',re.I)),
+ ('UPSTREAM_RESET',re.compile(r'connection reset by peer|recv\(\) failed \(104:',re.I)),
+ ('UPSTREAM_PREMATURE_CLOSE',re.compile(r'upstream prematurely closed connection',re.I)),
+ ('UPSTREAM_INVALID_HEADER',re.compile(r'upstream sent (?:invalid|too big) header',re.I)),
+ ('REQUEST_BODY_LIMIT',re.compile(r'client intended to send too large body',re.I)),
+ ('BODY_WRITE_FAILURE',re.compile(r'No space left on device|ENOSPC',re.I)))
+GATEWAY_CODES={k for k,_ in GATEWAY}
 def classify_route(m,path):
     if path.rstrip('/')=='/api/v1/inspections/photo-moderation/check' and m=='POST':return 'photo-review',None,None
     if path.rstrip('/')=='/api/v1/inspections/photo-moderation/status' and m=='GET':return 'photo-review-status',None,None
@@ -297,11 +310,18 @@ class PhotoIncident(Observer):
     def __init__(self):
         super().__init__(now=AFTER)
         self.since=START; self.stats=collections.Counter();self.key=os.urandom(32)
-        self.events=[]
+        self.events=[];self.gateway_events=[]
     def point(self,code,component,count):
         if code in META:self.stats['coverage',component,code]+=count
     def scan(self,line,source):
         stamp=event_time(line)
+        if stamp is None and source=='nginx_error':
+            m=re.match(r'^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) ',line)
+            if m:
+                try:
+                    stamp=dt.datetime.strptime(m[1],'%Y/%m/%d %H:%M:%S').astimezone(UTC)
+                    self.stats['coverage',source,'local_timezone_inferred']+=1
+                except (ValueError,OverflowError):pass
         if stamp is None:self.stats['coverage',source,'untimed']+=1;return
         period='before' if stamp<START else 'hour' if stamp<END else 'after' if stamp<AFTER else 'later'
         self.stats['coverage',source,period]+=1
@@ -316,6 +336,17 @@ class PhotoIncident(Observer):
             alias=hmac.new(self.key,id.lower().encode(),hashlib.sha256).digest() if id else None
             if alias or (period=='hour' and op in PHOTO and code in {'408','409'}):
                 self.events.append((stamp,op,code,alias,slot))
+        elif source=='nginx_error':
+            if period!='hour':return
+            request=ERROR_REQUEST.search(line)
+            if not request:return
+            op,id,slot=classify_route(request[1],request[2].split('?',1)[0])
+            if op!='draft-upload' or not id or not slot:return
+            alias=hmac.new(self.key,id.lower().encode(),hashlib.sha256).digest()
+            for reason,pattern in GATEWAY:
+                if pattern.search(line):
+                    self.stats['gateway',stamp.strftime('%M'),reason]+=1
+                    self.gateway_events.append((stamp,alias,slot,reason))
         else:
             if period!='hour':return
             for reason,pattern in PATTERNS:
@@ -325,6 +356,9 @@ class PhotoIncident(Observer):
         groups={}
         for stamp,op,code,alias,slot in targets:
             self.stats['incidents',op,code]+=1
+            if alias and slot:
+                for reason in {r for s,a,sl,r in self.gateway_events if alias==a and slot==sl and abs((s-stamp).total_seconds())<=5}:
+                    self.stats['matched_gateway',op,code,reason]+=1
             if alias and slot:
                 key=(alias,slot)
                 groups.setdefault(key,[]).append((stamp,op,code))
@@ -342,7 +376,7 @@ class PhotoIncident(Observer):
         # An HTTP success alone cannot prove the same SHA256 original; no DB or file reads.
         return [list(k)+[v] for k,v in sorted(self.stats.items())]
     def run(self):
-        for source,base in [('nginx','/var/log/nginx/access.log'),('backend_file','/var/log/reestr/backend.log'),('backend_error_file','/var/log/reestr/backend-error.log')]:
+        for source,base in [('nginx','/var/log/nginx/access.log'),('nginx_error','/var/log/nginx/error.log'),('backend_file','/var/log/reestr/backend.log'),('backend_error_file','/var/log/reestr/backend-error.log')]:
             for suffix in ('','.1','.2.gz'):self.file(source,base+suffix)
         self.journal('backend_journal','reestr-backend')
         return self.report()
@@ -369,6 +403,8 @@ def validate(report):
         elif k=='http' and len(v)==3 and v[0] in minutes and v[1] in OPS and v[2] in statcodes:pass
         elif k=='reason' and len(v)==3 and v[0] in SOURCES-{'nginx'} and v[1] in minutes and v[2] in REASONS:pass
         elif k in {'incidents','unlinked'} and len(v)==2 and v[0] in PHOTO and v[1] in {'408','409'}:pass
+        elif k=='gateway' and len(v)==2 and v[0] in minutes and v[1] in GATEWAY_CODES:pass
+        elif k=='matched_gateway' and len(v)==3 and v[0]=='draft-upload' and v[1] in {'408','409'} and v[2] in GATEWAY_CODES:pass
         elif k=='groups' and len(v)==2 and v[0]=='draft-slot' and v[1] in {'affected','multiple_failed_requests','single_failed_request','later_upload_ok','later_read_ok','later_save_ok','later_detail_ok','later_attach_ok','later_delete_ok','later_status_ok_same_id','no_later_slot_success'}:pass
         else:raise ValueError()
         key=tuple(r[:-1])
@@ -386,8 +422,10 @@ def selftest():
     c.scan(line('15:11:01','GET',f'/api/v1/inspection-drafts/{id}',200),'nginx')
     c.scan(line('15:12:01','POST',f'/api/v1/inspection-drafts/{id}/files/primary_cylinder',200),'nginx')
     c.scan(line('14:08:01','POST','/api/v1/inspections/photo-moderation/check',408),'nginx')
+    c.scan('2026-12-24T09:06:02Z client timed out (110: Connection timed out) while reading client request body, request: "POST /api/v1/inspection-drafts/'+id+'/files/primary_cylinder HTTP/1.1"','nginx_error')
     out=validate({'backend':'a'*40,'web':'b'*40,'rows':c.report()})
     assert ['groups','draft-slot','affected',1] in out['rows']
+    assert ['matched_gateway','draft-upload','408','CLIENT_BODY_TIMEOUT',1] in out['rows']
     assert ['groups','draft-slot','later_upload_ok',1] in out['rows']
     assert ['groups','draft-slot','later_detail_ok',1] in out['rows']
     assert ['unlinked','photo-review','408',1] in out['rows']
