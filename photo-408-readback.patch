@@ -1,0 +1,10 @@
+--- a/lib/data/draft_write_recovery.dart
++++ b/lib/data/draft_write_recovery.dart
+@@ -198,6 +198,7 @@
+   } catch (error, stack) {
+     if (error is ApiException &&
+         error.statusCode != 409 &&
++        error.statusCode != 408 &&
+         error.statusCode < 500) {
+       rethrow;
+     }

@@ -1,0 +1,62 @@
+name: ERSI exact web 408 readback and photo continuation (isolated)
+on:
+  push:
+    branches: ['ops/ersi-photo-408-web-fixtures-20261225']
+permissions:
+  contents: read
+jobs:
+  photo-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ['baseline','proposed']
+    env:
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      PHOTO_408_CANDIDATE: ${{ matrix.candidate == 'proposed' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: 515ddb84ad9c4c3134070dcd2c2629408892e6e0
+          persist-credentials: false
+          path: product
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.1"
+          channel: stable
+          cache: true
+      - name: Run isolated exact web fault tests
+        run: |
+          set -euo pipefail
+          cd product
+          test "$(git rev-parse HEAD)" = 515ddb84ad9c4c3134070dcd2c2629408892e6e0
+          if [ "$PHOTO_408_CANDIDATE" = 1 ]; then
+            git apply --check ../fixture/photo-408-readback.patch
+            git apply ../fixture/photo-408-readback.patch
+            DART_CANDIDATE=true
+          else DART_CANDIDATE=false; fi
+          cp ../fixture/photo-408-readback-test.dart test/photo_408_readback_test.dart
+          cp ../fixture/photo-408-after.test.cjs scripts/browser/photo_408_after.test.cjs
+          flutter pub get --enforce-lockfile
+          flutter test --dart-define=PHOTO_408_CANDIDATE="$DART_CANDIDATE" test/photo_408_readback_test.dart test/draft_write_recovery_test.dart test/draft_transport_retry_test.dart
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production
+          npm install --prefix "$RUNNER_TEMP/ersi-browser" --no-audit --no-fund playwright@1.64.1
+          export NODE_PATH="$RUNNER_TEMP/ersi-browser/node_modules" CHROMIUM_PATH=/usr/bin/google-chrome INSPECTION_TEST_ORIGIN=http://127.0.0.1:8797
+          python3 -m http.server 8797 --bind 127.0.0.1 --directory build/web >"$RUNNER_TEMP/http.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 50); do
+            if curl -fsS "$INSPECTION_TEST_ORIGIN/" -o /dev/null; then break; fi
+            sleep .1
+          done
+          kill -0 "$server_pid"
+          timeout 240 node scripts/browser/photo_408_after.test.cjs
