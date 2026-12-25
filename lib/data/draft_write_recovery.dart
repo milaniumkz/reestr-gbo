@@ -198,6 +198,7 @@ Future<DraftRecord> recoverDraftWrite({
   } catch (error, stack) {
     if (error is ApiException &&
         error.statusCode != 409 &&
+        error.statusCode != 408 &&
         error.statusCode < 500) {
       rethrow;
     }
@@ -226,7 +227,31 @@ Future<DraftRecord> recoverDraftWrite({
         !_canRebaseWithoutChangingForm(remote, fields, knownFields)) {
       Error.throwWithStackTrace(error, stack);
     }
-    final retried = await write((remote['version'] as num).toInt());
+    // The rebase write itself can commit and lose its response. Before the
+    // outer transport retry sends the old revision again, confirm only an
+    // exact match; never perform another rebase from this handler.
+    DraftRecord retried;
+    try {
+      retried = await write((remote['version'] as num).toInt());
+    } catch (retryError, retryStack) {
+      if (retryError is ApiException &&
+          retryError.statusCode != 409 &&
+          retryError.statusCode != 408 &&
+          retryError.statusCode < 500) {
+        rethrow;
+      }
+      DraftRecord confirmed;
+      try {
+        confirmed = await read();
+      } catch (_) {
+        Error.throwWithStackTrace(retryError, retryStack);
+      }
+      if (!applied(confirmed)) {
+        Error.throwWithStackTrace(retryError, retryStack);
+      }
+      onMismatch?.call(null);
+      return confirmed;
+    }
     if (!applied(retried)) throw conflict;
     onMismatch?.call(null);
     return retried;
