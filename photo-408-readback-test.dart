@@ -32,6 +32,16 @@ void main(){
   expect(result['version'],2);
   expect(writes,2);expect(reads,candidate?1:0);
  });
+ test('408 before commit followed by 408 after rebase commit confirms original without stale write',()async{
+  var writes=0,reads=0;
+  final result=await run((v)async{
+   expect(v,1);writes++;
+   if(writes<=2)throw const ApiException(408,'ambiguous transport');
+   throw const ApiException(409,'stale old revision');
+  },()async{reads++;return writes>=2?row(2,photo:true):row(1);});
+  expect(result['version'],2);
+  expect(writes,candidate?2:3);expect(reads,candidate?2:1);
+ });
  test('408 then genuinely competing original is never overwritten',()async{
   var writes=0,reads=0;
   await expectLater(run((v)async{
