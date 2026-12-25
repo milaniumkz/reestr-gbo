@@ -8,6 +8,7 @@ import {PrismaClient} from '@prisma/client';
 import {PrismaService} from '../src/prisma/prisma.service';
 import {StorageService} from '../src/storage/storage.service';
 import {InspectionDraftsService} from '../src/inspections/inspection-drafts.service';
+import {InspectionDraftsService as BaselineDraftsService} from '../src/inspections/inspection-drafts.baseline-fixture';
 import {InspectionDraftsController} from '../src/inspections/inspection-drafts.controller';
 import {InspectionsService} from '../src/inspections/inspections.service';
 import {saveInspectorDraft,InspectorDraftData} from '../src/inspections/save-inspector-draft';
@@ -148,6 +149,69 @@ async function main(){
   const final=await db.inspectionPhoto.findFirstOrThrow({where:{inspectionId:id,type:'cylinder_label'}});
   assert.equal(final.checksum,checksum(staged.buffer));assert((await store.readObject(final.objectKey)).equals(staged.buffer));
   console.log('PASS original propagated to final submitted inspection after draft removal, repeated attach/submit cannot duplicate record or audit');
+  // Rollback example is intentionally scoped to the exact retry key.
+  // A different original/editor/revision/slot must not overwrite an old file.
+  const baseline=new BaselineDraftsService(prisma,store,mod);
+  const testId=randomUUID();
+  const oldData={...fields,inspectionCertificateNumber:'COLLISION-'+randomUUID()};
+  let variantRow=await c.save(actor,testId,{organizationId:org.id,version:0,fields:oldData});
+  const beforeFiles=await walk(join(root,bucket));
+  const uploadedKeys:string[]=[];
+  const savedPut=store.putObject.bind(store);
+  store.putObject=async(...args:Parameters<StorageService['putObject']>)=>{uploadedKeys.push(args[0].key);return savedPut(...args)};
+  const a=makeFile('failed first original, never retried');
+  const a2=makeFile('different bytes same slot revision');
+  rollbackAfterWrite=true;
+  await assert.rejects(c.upload(actor,testId,'primary_cylinder',String(variantRow.version),a),/synthetic-fault/);
+  variantRow=await c.upload(actor,testId,'primary_cylinder',String(variantRow.version),a2);
+  assert.notEqual(uploadedKeys[0],uploadedKeys[1]);
+  assert((await store.readObject(uploadedKeys[0])).equals(a.buffer));
+  assert((await store.readObject(uploadedKeys[1])).equals(a2.buffer));
+  assert.equal(await db.storageObject.count({where:{objectKey:uploadedKeys[0]}}),0);
+  assert.equal(await db.storageObject.count({where:{objectKey:uploadedKeys[1]}}),1);
+  // Existing committed photo retains its exact key if the bytes match.
+  const already=(variantRow.files as any).primary_cylinder.objectKey;
+  variantRow=await c.upload(actor,testId,'primary_cylinder',String(variantRow.version),a2);
+  assert.equal((variantRow.files as any).primary_cylinder.objectKey,already);
+  assert.equal(uploadedKeys.length,2);
+  // Identical bytes but a different slot are distinct originals.
+  variantRow=await c.upload(actor,testId,'primary_vehicle',String(variantRow.version),a2);
+  assert.notEqual((variantRow.files as any).primary_vehicle.objectKey,already);
+  assert((await store.readObject(already)).equals(a2.buffer));
+  assert.equal(await walk(join(root,bucket)),beforeFiles+3);
+  // Different verified editor can claim the same revision after release;
+  // even with identical bytes, their retry evidence cannot replace the
+  // prior editor's uncommitted physical file.
+  const handover=makeFile('same original different editor');
+  rollbackAfterWrite=true;
+  await assert.rejects(c.upload(actor,testId,'primary_tech',String(variantRow.version),handover),/synthetic-fault/);
+  const abandoned=uploadedKeys.at(-1)!;
+  await c.release(actor,testId);
+  await c.claim(reader,testId);
+  const changed=await c.upload(reader,testId,'primary_tech',String(variantRow.version),handover);
+  const accepted=(changed.files as any).primary_tech.objectKey;
+  assert.notEqual(abandoned,accepted);assert((await store.readObject(abandoned)).equals(handover.buffer));
+  assert((await store.readObject(accepted)).equals(handover.buffer));
+  assert.equal(await db.storageObject.count({where:{objectKey:abandoned}}),0);
+  assert.equal(await db.storageObject.count({where:{objectKey:accepted}}),1);
+  console.log('PASS different bytes/slots/editor and later revisions cannot overwrite an earlier committed or abandoned original; abandoned unretired bytes remain unreferenced');
+  // Actual unmodified exact source reads candidate-saved checksum/key and
+  // matches duplicate uploads without allocating a replacement.
+  assert((await baseline.file(reader,testId,'primary_tech')).buffer.equals(handover.buffer));
+  const physicalBeforeRollback=await walk(join(root,bucket));
+  const continued=await baseline.upload(reader,testId,'primary_tech',changed.version,handover);
+  assert.equal((continued.files as any).primary_tech.objectKey,accepted);
+  assert.equal(await walk(join(root,bucket)),physicalBeforeRollback);
+  // A new upload to baseline uses legacy UUID layout; candidate preserves
+  // its identity and data when it reopens the draft.
+  const legacyFile=makeFile('legacy layout original');
+  const legacy=await baseline.upload(reader,testId,'gas_work_record',continued.version,legacyFile);
+  const legacyKey=(legacy.files as any).gas_work_record.objectKey;
+  assert((await drafts.file(actor,testId,'gas_work_record')).buffer.equals(legacyFile.buffer));
+  const candidateRead=await c.upload(reader,testId,'gas_work_record',String(legacy.version),legacyFile);
+  assert.equal((candidateRead.files as any).gas_work_record.objectKey,legacyKey);
+  console.log('PASS exact old source and candidate reopen each other’s originals; no schema change or forced migration');
+
  }finally{await rm(root,{recursive:true,force:true});}
 }
 main().catch(e=>{console.error(e?.message||'fixture failed');process.exitCode=1}).finally(()=>db.$disconnect());

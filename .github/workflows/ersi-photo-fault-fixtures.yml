@@ -51,6 +51,7 @@ jobs:
           set -euo pipefail
           cd exact-product
           test "$(git rev-parse HEAD)" = 6fab445b61f5d21c019985e54d966e734643f47e
+          cp backend/src/inspections/inspection-drafts.service.ts backend/src/inspections/inspection-drafts.baseline-fixture.ts
           if [ "$PHOTO_KEY_CANDIDATE" = 1 ]; then
             git apply --check ../fixture/draft-photo-idempotent-key.patch
             git apply ../fixture/draft-photo-idempotent-key.patch
