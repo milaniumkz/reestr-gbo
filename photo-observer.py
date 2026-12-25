@@ -251,210 +251,155 @@ class Observer:
 # Incident scope: Dec 23 2026 14:00–16:00 UTC+5. Compare one hour either side;
 # aggregate only and use one-run keyed pseudonyms in memory.
 import hmac
-import hashlib
-START=dt.datetime(2026,12,23,9,tzinfo=UTC)
-END=START+dt.timedelta(hours=2)
-BEFORE=START-dt.timedelta(hours=1)
-AFTER=END+dt.timedelta(hours=1)
-SOURCES={'nginx','nginx_error','backend_file','backend_error_file','backend_journal'}
+import hashlib,hmac
+START=dt.datetime(2026,12,24,9,tzinfo=UTC)
+END=START+dt.timedelta(hours=1)
+AFTER=dt.datetime(2026,12,25,4,tzinfo=UTC)
+SOURCES={'nginx','backend_file','backend_error_file','backend_journal'}
 META={'SOURCE_FOUND','SOURCE_MISSING','SOURCE_READ_FAILED','SOURCE_LIMIT','SOURCE_TIMEOUT'}
-REASONS={'DRAFT_IN_USE','DRAFT_LEASE_REQUIRED','DRAFT_DELIVERED','DRAFT_VERSION_CONFLICT','UPSTREAM_TIMEOUT','UPSTREAM_REFUSED','UPSTREAM_RESET','UPSTREAM_PREMATURE_CLOSE','UPSTREAM_INVALID_HEADER','ENOSPC','ENOMEM'}
-OPS={'claim','heartbeat','release','save','attach','draft-file-upload','draft-file-get','draft-detail','draft-list','draft-other','inspection-create','inspection-list','inspection-detail','inspection-status','inspection-photo-upload','inspection-photo-read','inspection-location','inspection-number','inspection-other','legacy-save'}
-COVERAGE={'before','incident','after','later','outside','untimed','payment_excluded','local_timezone_inferred'}
-ACCESS=re.compile(r'"(?P<method>GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (?P<path>[^ "]+) HTTP/[0-9.]+"\s+(?P<status>[0-9]{3})\b')
-DRAFT=re.compile(r'^/api/v1/inspection-drafts(?:/([^/]+)(?:/(.*))?)?/?$')
-INSPECTIONS=re.compile(r'^/api/v1/inspections(?:/([^/]+)(?:/(.*))?)?/?$')
-SAFE_ID=re.compile(r'^[A-Za-z0-9_.:-]{1,120}$')
-GATEWAY_PATTERNS=(
- ('UPSTREAM_TIMEOUT',re.compile(r'upstream timed out|upstream request timeout',re.I)),
- ('UPSTREAM_REFUSED',re.compile(r'connect\(\) failed \(111: Connection refused\)|no live upstreams',re.I)),
- ('UPSTREAM_RESET',re.compile(r'connection reset by peer|recv\(\) failed \(104:',re.I)),
- ('UPSTREAM_PREMATURE_CLOSE',re.compile(r'upstream prematurely closed connection',re.I)),
- ('UPSTREAM_INVALID_HEADER',re.compile(r'upstream sent (?:invalid|too big) header',re.I)))
-def operation(method,path):
-    if method=='POST' and path.rstrip('/')=='/api/v1/inspections/draft-save':return 'legacy-save',None,None
-    match=DRAFT.fullmatch(path)
-    if match:
-        draft,tail=match.groups();tail=(tail or '').rstrip('/')
-        if draft and not SAFE_ID.fullmatch(draft):draft=None
-        if method=='POST' and tail in {'claim','heartbeat','release'}:return tail,draft,None
-        if tail.startswith('files/') and method in {'POST','GET'}:
-            typ=tail[6:];return ('draft-file-upload' if method=='POST' else 'draft-file-get'),draft,typ if SAFE_ID.fullmatch(typ) else None
-        if method=='POST' and tail.startswith('attach/'):return 'attach',draft,None
-        if method=='PUT' and draft and not tail:return 'save',draft,None
-        if method=='GET' and not tail:return ('draft-detail' if draft else 'draft-list'),draft,None
-        return 'draft-other',draft,None
-    match=INSPECTIONS.fullmatch(path)
-    if not match:return None,None,None
-    ident,tail=match.groups();tail=(tail or '').rstrip('/')
-    if not ident:return ('inspection-create' if method=='POST' else 'inspection-list' if method=='GET' else 'inspection-other'),None,None
-    if ident=='location' or tail=='location/resolve':return 'inspection-location',None,None
-    if ident=='certificate-number':return 'inspection-number',None,None
-    if method in ('PATCH','POST') and tail in {'submit','status'}:return 'inspection-status',None,None
-    if method=='POST' and tail=='photos':return 'inspection-photo-upload',None,None
-    if method=='GET' and tail=='photos':return 'inspection-photo-read',None,None
-    if method=='GET' and not tail:return 'inspection-detail',None,None
-    return 'inspection-other',None,None
-
-def window(stamp):
-    if BEFORE<=stamp<START:return 'before'
-    if START<=stamp<END:return 'incident'
-    if END<=stamp<AFTER:return 'after'
-    if stamp>=AFTER:return 'later'
-    return 'outside'
-
-def minute(stamp):return stamp.strftime('%H:%M')
-
-class Incident(Observer):
+COVERAGE={'before','hour','after','later','untimed'}
+SLOTS=set('primary_cylinder primary_vehicle primary_tech cylinder_label_2 tech_passport_back applicant_application applicant_questionnaire gas_work_record cylinder_work_record gas_inspection_report cylinder_inspection_report cylinder_work_record_2 cylinder_inspection_report_2 certificate_document certificate_document_2'.split())
+UUID=r'[a-f\d-]{36}'
+DRAFT=re.compile(r'^/api/v1/inspection-drafts/('+UUID+r')(?:/(.*))?/?$',re.I)
+INS=re.compile(r'^/api/v1/inspections/('+UUID+r')(?:/(.*))?/?$',re.I)
+ACCESS=re.compile(r'"(?P<method>GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?P<path>[^ "\\]+) HTTP/[0-9.]+"\s+(?P<status>[0-9]{3})\b')
+OPS={'draft-upload','draft-read','draft-save','draft-detail','attach','claim','heartbeat','release','inspection-photo','photo-read','photo-rotate','photo-review','photo-review-status','photo-other','inspection-status','draft-delete','inspection-detail'}
+PHOTO={'draft-upload','draft-read','inspection-photo','photo-read','photo-rotate','photo-review','photo-review-status','photo-other'}
+REASONS={'DRAFT_IN_USE','DRAFT_LEASE_REQUIRED','DRAFT_DELIVERED','DRAFT_VERSION_CONFLICT','PHOTO_SAVE_FAILED','PHOTO_READ_FAILED','ENOSPC','ENOMEM'}
+STATES={'active','inactive','failed','activating','deactivating','reloading'}
+def classify_route(m,path):
+    if path.rstrip('/')=='/api/v1/inspections/photo-moderation/check' and m=='POST':return 'photo-review',None,None
+    if path.rstrip('/')=='/api/v1/inspections/photo-moderation/status' and m=='GET':return 'photo-review-status',None,None
+    q=DRAFT.fullmatch(path)
+    if q:
+        id,tail=q.groups();tail=(tail or '').rstrip('/')
+        if not tail:
+            return {'PUT':'draft-save','GET':'draft-detail','DELETE':'draft-delete'}.get(m),id,None
+        if m=='POST' and tail in {'claim','heartbeat','release'}:return tail,id,None
+        if tail.startswith('files/'):
+            slot=tail[6:]
+            if slot in SLOTS:
+                return {'POST':'draft-upload','GET':'draft-read'}.get(m),id,slot
+            return 'photo-other',id,None
+        if tail.startswith('attach/') and m=='POST':return 'attach',id,None
+    q=INS.fullmatch(path)
+    if q:
+        id,tail=q.groups();tail=(tail or '').rstrip('/')
+        if tail=='photos':
+            return {'POST':'inspection-photo','GET':'photo-read'}.get(m),id,None
+        if tail.startswith('photos/') and tail.endswith('/rotate') and m=='POST':return 'photo-rotate',id,None
+        if tail in {'submit','status'} and m in {'PATCH','POST'}:return 'inspection-status',id,None
+        if not tail and m=='GET':return 'inspection-detail',id,None
+    if re.search(r'/(?:photos|photo-moderation)(?:/|$)|/files/',path):return 'photo-other',None,None
+    return None,None,None
+def statuscode(n):return str(n) if n in {400,401,403,404,408,409,413,415,422,429,499,500,502,503,504} else 'ok' if 200<=n<300 else 'other'
+class PhotoIncident(Observer):
     def __init__(self):
-        super().__init__()
-        self.since=BEFORE
-        self.now=AFTER
-        self.stats=collections.Counter()
-        self.failure={}
-        self.success={}
-        self.key=os.urandom(32)
-        self.first_upload={}
-        self.upload_events=[]
-        self.max_keys=100000
+        super().__init__(now=AFTER)
+        self.since=START; self.stats=collections.Counter();self.key=os.urandom(32)
+        self.events=[]
     def point(self,code,component,count):
         if code in META:self.stats['coverage',component,code]+=count
-    def pseudonym(self,draft):
-        return hmac.new(self.key,draft.encode('ascii'),hashlib.sha256).digest()
     def scan(self,line,source):
         stamp=event_time(line)
-        if stamp is None and source=='nginx_error':
-            # Standard nginx error timestamps have no offset. Infer only from server-local timezone, separately flagged.
-            m=re.match(r'^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) ',line)
-            if m:
-                try:
-                    stamp=dt.datetime.strptime(m[1],'%Y/%m/%d %H:%M:%S').astimezone(UTC)
-                    self.stats['coverage',source,'local_timezone_inferred']+=1
-                except (ValueError,OverflowError):pass
         if stamp is None:self.stats['coverage',source,'untimed']+=1;return
-        phase=window(stamp)
-        self.stats['coverage',source,phase]+=1
-        if PAYMENT.search(line):self.stats['coverage',source,'payment_excluded']+=1;return
+        period='before' if stamp<START else 'hour' if stamp<END else 'after' if stamp<AFTER else 'later'
+        self.stats['coverage',source,period]+=1
+        if period not in {'hour','after'} or PAYMENT.search(line):return
         if source=='nginx':
-            if phase=='outside':return
             match=ACCESS.search(line)
             if not match:return
-            op,draft,typ=operation(match['method'],match['path'].split('?',1)[0])
+            op,id,slot=classify_route(match['method'],match['path'].split('?',1)[0])
             if not op:return
-            status=int(match['status'])
-            if not 200<=status<=599:return
-            code='409' if status==409 else '502' if status==502 else 'ok' if status<300 else 'other'
-            if phase in {'before','incident','after'}:
-                self.stats['http',minute(stamp),op,match['method'],code]+=1
-            if draft and op in {'claim','heartbeat','save','attach','draft-file-upload','draft-file-get','draft-detail'}:
-                key=(op,self.pseudonym(draft),typ)
-                if phase=='incident' and code in {'409','502'}:
-                    fail=key+(code,)
-                    if len(self.failure)<self.max_keys or fail in self.failure:
-                        first,last,n=self.failure.get(fail,(stamp,stamp,0))
-                        self.failure[fail]=(min(stamp,first),max(stamp,last),n+1)
-                    else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
-                if code=='ok' and phase in {'incident','after','later'}:
-                    if len(self.success)<self.max_keys or key in self.success:self.success[key]=max(stamp,self.success.get(key,stamp))
-                    else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
-                if op=='draft-file-upload' and phase in {'before','incident','after'}:
-                    if len(self.upload_events)<self.max_keys:self.upload_events.append((stamp,key[1],typ,code))
-                    else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
-        elif phase in {'before','incident','after'}:
-            msg=line
-            if line.startswith('{'):
-                try:
-                    item=json.loads(line)
-                    msg=' '.join(v for k in ('MESSAGE','message','error','code') if isinstance(v:=item.get(k),str))
-                except (ValueError,AttributeError):return
-            if PAYMENT.search(msg):return
-            for reason in REASONS:
-                if reason.startswith('UPSTREAM_'):continue
-                if re.search(r'\b'+reason+r'\b',msg):self.stats['reason',source,minute(stamp),reason]+=1
-            for reason,pattern in GATEWAY_PATTERNS:
-                if pattern.search(msg):self.stats['reason',source,minute(stamp),reason]+=1
+            code=statuscode(int(match['status']))
+            if period=='hour':self.stats['http',stamp.strftime('%M'),op,code]+=1
+            alias=hmac.new(self.key,id.lower().encode(),hashlib.sha256).digest() if id else None
+            if alias or (period=='hour' and op in PHOTO and code in {'408','409'}):
+                self.events.append((stamp,op,code,alias,slot))
+        else:
+            if period!='hour':return
+            for reason,pattern in PATTERNS:
+                if reason in REASONS and pattern.search(line):self.stats['reason',source,stamp.strftime('%M'),reason]+=1
     def report(self):
-        by_status=collections.defaultdict(set)
-        for (op,draft,typ,status),(first,last,n) in self.failure.items():
-            self.stats['retry',op,status,'distinct_operation_keys']+=1
-            self.stats['retry',op,status,'request_count']+=n
-            by_status[status].add(draft)
-            if self.success.get((op,draft,typ),BEFORE)>last:self.stats['retry',op,status,'later_ok_after_last_failure']+=1
-            if self.success.get((op,draft,typ),BEFORE)>first:self.stats['retry',op,status,'later_ok_after_first_failure']+=1
-        for status,drafts in by_status.items():self.stats['distinct','all-drafts',status]+=len(drafts)
-        # First vs repeated upload refers strictly to first observed in the bounded interval, not lifetime.
-        seen=set()
-        for stamp,draft,typ,code in sorted(self.upload_events,key=lambda x:x[0]):
-            key=(draft,typ)
-            first=key not in seen
-            seen.add(key)
-            if START<=stamp<END:self.stats['uploads','first_observed' if first else 'repeat_observed',code]+=1
-        return [list(k)+[v] for k,v in sorted(self.stats.items()) if v]
+        targets=[x for x in self.events if START<=x[0]<END and x[1] in PHOTO and x[2] in {'408','409'}]
+        groups={}
+        for stamp,op,code,alias,slot in targets:
+            self.stats['incidents',op,code]+=1
+            if alias and slot:
+                key=(alias,slot)
+                groups.setdefault(key,[]).append((stamp,op,code))
+            else:
+                self.stats['unlinked',op,code]+=1
+        for (alias,slot),err in groups.items():
+            first=min(x[0] for x in err);last=max(x[0] for x in err)
+            self.stats['groups','draft-slot','affected']+=1
+            self.stats['groups','draft-slot','multiple_failed_requests' if len(err)>1 else 'single_failed_request']+=1
+            related=[(s,op,code) for s,op,code,a,sl in self.events if alias==a and s>last and (sl==slot or op in {'draft-save','draft-detail','attach','draft-delete','inspection-status','inspection-detail'})]
+            for tag,op in [('later_upload_ok','draft-upload'),('later_read_ok','draft-read'),('later_save_ok','draft-save'),('later_detail_ok','draft-detail'),('later_attach_ok','attach'),('later_delete_ok','draft-delete'),('later_status_ok_same_id','inspection-status')]:
+                if any(o==op and c=='ok' for _,o,c in related):
+                    self.stats['groups','draft-slot',tag]+=1
+            if not any(o in {'draft-upload','draft-read'} and c=='ok' for _,o,c in related):self.stats['groups','draft-slot','no_later_slot_success']+=1
+        # An HTTP success alone cannot prove the same SHA256 original; no DB or file reads.
+        return [list(k)+[v] for k,v in sorted(self.stats.items())]
     def run(self):
-        for source,base in [('nginx','/var/log/nginx/access.log'),('nginx_error','/var/log/nginx/error.log'),
-                            ('backend_file','/var/log/reestr/backend.log'),('backend_error_file','/var/log/reestr/backend-error.log')]:
+        for source,base in [('nginx','/var/log/nginx/access.log'),('backend_file','/var/log/reestr/backend.log'),('backend_error_file','/var/log/reestr/backend-error.log')]:
             for suffix in ('','.1','.2.gz'):self.file(source,base+suffix)
         self.journal('backend_journal','reestr-backend')
         return self.report()
-
-def validate(rows):
-    if not isinstance(rows,list) or not 1<=len(rows)<=20000:raise ValueError()
-    minutes={f'{h:02}:{m:02}' for h in range(8,12) for m in range(60)}
+def fixed(path):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError()
+        sha=f.read(101).decode('ascii').strip()
+        if not re.fullmatch(r'[a-f0-9]{40}',sha):raise ValueError()
+        return sha
+def validate(report):
+    if type(report) is not dict or set(report)!={'backend','web','rows'}:raise ValueError()
+    for key in ('backend','web'):
+        if not isinstance(report[key],str) or not re.fullmatch(r'[a-f0-9]{40}',report[key]):raise ValueError()
+    rows=report['rows']
+    if type(rows) is not list or not 1<=len(rows)<=4000:raise ValueError()
+    minutes={f'{n:02}' for n in range(60)}
+    statcodes={'400','401','403','404','408','409','413','415','422','429','499','500','502','503','504','ok','other'}
     seen=set()
-    for row in rows:
-        k,*fields,count=row
+    for r in rows:
+        k,*v,count=r
         if type(count) is not int or not 0<count<10000000:raise ValueError()
-        if k=='coverage' and len(fields)==2 and fields[0] in SOURCES and fields[1] in META|COVERAGE:pass
-        elif k=='http' and len(fields)==4 and fields[0] in minutes and fields[1] in OPS and fields[2] in {'GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD'} and fields[3] in {'ok','409','502','other'}:pass
-        elif k=='reason' and len(fields)==3 and fields[0] in SOURCES-{'nginx'} and fields[1] in minutes and fields[2] in REASONS:pass
-        elif k=='retry' and len(fields)==3 and fields[0] in OPS and fields[1] in {'409','502'} and fields[2] in {'distinct_operation_keys','request_count','later_ok_after_last_failure','later_ok_after_first_failure'}:pass
-        elif k=='distinct' and len(fields)==2 and fields[0]=='all-drafts' and fields[1] in {'409','502'}:pass
-        elif k=='uploads' and len(fields)==2 and fields[0] in {'first_observed','repeat_observed'} and fields[1] in {'ok','409','502','other'}:pass
+        if k=='coverage' and len(v)==2 and v[0] in SOURCES and v[1] in META|COVERAGE:pass
+        elif k=='http' and len(v)==3 and v[0] in minutes and v[1] in OPS and v[2] in statcodes:pass
+        elif k=='reason' and len(v)==3 and v[0] in SOURCES-{'nginx'} and v[1] in minutes and v[2] in REASONS:pass
+        elif k in {'incidents','unlinked'} and len(v)==2 and v[0] in PHOTO and v[1] in {'408','409'}:pass
+        elif k=='groups' and len(v)==2 and v[0]=='draft-slot' and v[1] in {'affected','multiple_failed_requests','single_failed_request','later_upload_ok','later_read_ok','later_save_ok','later_detail_ok','later_attach_ok','later_delete_ok','later_status_ok_same_id','no_later_slot_success'}:pass
         else:raise ValueError()
-        key=tuple(row[:-1])
+        key=tuple(r[:-1])
         if key in seen:raise ValueError()
         seen.add(key)
     if ('coverage','nginx','SOURCE_FOUND') not in seen:raise ValueError()
-    return rows
-
+    return report
 def selftest():
-    c=Incident();c.point('SOURCE_FOUND','nginx',1)
-    def scan(time,method,route,code):
-        c.scan(f'CLIENT_PRIVATE [23/Dec/2026:{time} +0500] "{method} /api/v1/{route} HTTP/1.1" {code} 0','nginx')
-    scan('14:17:01','PUT','inspection-drafts/FAKE?fixture=secret',409)
-    scan('14:17:02','PUT','inspection-drafts/FAKE',200)
-    scan('14:17:03','PUT','inspection-drafts/FAKE',409)
-    scan('14:17:04','POST','inspection-drafts/FAKE/claim',200)
-    scan('15:17:02','PUT','inspection-drafts/OTHER',502)
-    scan('16:17:05','PUT','inspection-drafts/OTHER',200)
-    scan('14:17:03','POST','inspection-drafts/FAKE/files/PIC',502)
-    scan('14:17:04','POST','inspection-drafts/FAKE/files/DIFFERENT',200)
-    scan('14:17:05','POST','inspection-drafts/FAKE/files/PIC',200)
-    scan('14:17:06','PATCH','inspections/FAKE/status',502)
-    scan('15:01:02','POST','inspections/location/resolve',200)
-    c.scan('{"time":"2026-12-23T09:17:03Z","message":"DRAFT_IN_USE sample private"}','backend_file')
-    rows=validate(c.report())
-    assert ['http','09:17','save','PUT','409',2] in rows
-    assert ['retry','save','409','later_ok_after_first_failure',1] in rows
-    assert ['retry','save','409','later_ok_after_last_failure',1] not in rows
-    assert ['retry','save','502','later_ok_after_last_failure',1] in rows
-    assert ['distinct','all-drafts','502',2] in rows
-    assert ['retry','draft-file-upload','502','later_ok_after_last_failure',1] in rows
-    assert ['http','09:17','inspection-status','PATCH','502',1] in rows
-    assert ['uploads','first_observed','502',1] in rows
-    assert ['uploads','repeat_observed','ok',1] in rows
-    assert ['reason','backend_file','09:17','DRAFT_IN_USE',1] in rows
-    assert all(v not in json.dumps(rows) for v in ('secret','FAKE','CLIENT_PRIVATE','OTHER','PIC','DIFFERENT'))
-    try:validate(rows+[['http','09:17','FAKE','POST','ok',1]])
+    c=PhotoIncident();c.point('SOURCE_FOUND','nginx',1)
+    id='12345678-1234-1234-1234-123456789abc'
+    def line(t,method,path,status):return f'PRIVATE [24/Dec/2026:{t} +0500] "{method} {path}?private=true HTTP/1.1" {status} 0'
+    c.scan(line('14:06:01','POST',f'/api/v1/inspection-drafts/{id}/files/primary_cylinder',408),'nginx')
+    c.scan(line('14:07:01','POST',f'/api/v1/inspection-drafts/{id}/files/primary_cylinder',409),'nginx')
+    c.scan(line('15:10:01','POST',f'/api/v1/inspection-drafts/{id}/files/primary_vehicle',200),'nginx')
+    c.scan(line('15:11:01','GET',f'/api/v1/inspection-drafts/{id}',200),'nginx')
+    c.scan(line('15:12:01','POST',f'/api/v1/inspection-drafts/{id}/files/primary_cylinder',200),'nginx')
+    c.scan(line('14:08:01','POST','/api/v1/inspections/photo-moderation/check',408),'nginx')
+    out=validate({'backend':'a'*40,'web':'b'*40,'rows':c.report()})
+    assert ['groups','draft-slot','affected',1] in out['rows']
+    assert ['groups','draft-slot','later_upload_ok',1] in out['rows']
+    assert ['groups','draft-slot','later_detail_ok',1] in out['rows']
+    assert ['unlinked','photo-review','408',1] in out['rows']
+    assert all(x not in json.dumps(out) for x in (id,'PRIVATE','private','primary_cylinder','primary_vehicle'))
+    try:validate({'backend':'a'*40,'web':'b'*40,'rows':out['rows']+[['http','06',id,'408',1]]})
     except ValueError:pass
     else:raise AssertionError()
-    print('aggregate/privacy/correlation selftest passed')
 if __name__=='__main__':
     try:
-        if sys.argv[1:]==['--selftest']:selftest()
-        elif sys.argv[1:]==['--validate']:print(json.dumps(validate(json.loads(sys.stdin.read(2*1024*1024)))))
-        elif not sys.argv[1:]:print(json.dumps(validate(Incident().run())))
+        if sys.argv[1:]==['--selftest']:selftest();print('privacy and retry classification tests passed')
+        elif sys.argv[1:]==['--validate']:print(json.dumps(validate(json.loads(sys.stdin.read(1000000)))))
+        elif not sys.argv[1:]:print(json.dumps(validate({'backend':fixed('/opt/reestr/app/VERSION'),'web':fixed('/opt/reestr/app/build/web/frontend-commit.txt'),'rows':PhotoIncident().run()})))
         else:raise ValueError()
     except Exception:
-        print('Aggregate collection/validation failed; no raw output',file=sys.stderr)
-        sys.exit(1)
+        print('Fixed read-only aggregate failed; raw output withheld',file=sys.stderr);sys.exit(1)

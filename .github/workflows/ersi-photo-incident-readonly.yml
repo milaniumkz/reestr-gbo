@@ -1,7 +1,7 @@
-name: ERSI Dec 23 fixed-window incident (read-only)
+name: ERSI Dec 24 photo incident (read-only)
 on:
   push:
-    branches: ['ops/ersi-draft-incident-readonly-20261223']
+    branches: ['ops/ersi-photo-incident-readonly-20261225']
 permissions:
   contents: read
 concurrency:
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   observe:
-    if: github.ref == 'refs/heads/ops/ersi-draft-incident-readonly-20261223'
+    if: github.ref == 'refs/heads/ops/ersi-photo-incident-readonly-20261225'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 6
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 -I -B observer.py --selftest
+      - run: python3 -I -B photo-observer.py --selftest
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -33,17 +33,17 @@ jobs:
           d="$RUNNER_TEMP/ersi-draft-observer"
           mkdir -p "$d"
           printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
-          if ! timeout 200s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${DEPLOY_USER}@${DEPLOY_HOST}" 'python3 -I -B -u -' < observer.py > "$d/report" 2> "$d/private-stderr"; then
+          if ! timeout 200s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${DEPLOY_USER}@${DEPLOY_HOST}" 'python3 -I -B -u -' < photo-observer.py > "$d/report" 2> "$d/private-stderr"; then
             echo 'Read-only observation failed; output withheld' >&2
             exit 1
           fi
-          python3 -I -B observer.py --validate < "$d/report" > "$d/aggregate.json"
+          python3 -I -B photo-observer.py --validate < "$d/report" > "$d/aggregate.json"
 
           openssl cms -encrypt -binary -aes-256-cbc -outform DER \
-            -in "$d/aggregate.json" -out "$RUNNER_TEMP/ersi-draft-aggregate.der" report-recipient.pem
+            -in "$d/aggregate.json" -out "$RUNNER_TEMP/ersi-photo-aggregate.der" report-recipient.pem
       - uses: actions/upload-artifact@v4
         with:
-          name: ersi-incident-readonly-encrypted
-          path: ${{ runner.temp }}/ersi-draft-aggregate.der
+          name: ersi-photo-incident-readonly-encrypted
+          path: ${{ runner.temp }}/ersi-photo-aggregate.der
           if-no-files-found: error
           retention-days: 1
