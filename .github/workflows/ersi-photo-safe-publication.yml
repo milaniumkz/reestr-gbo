@@ -1,0 +1,132 @@
+name: ERSI guarded scoped photo publication
+on:
+  push:
+    branches: ['ops/ersi-photo-safe-publication-20261225']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/ops/ersi-photo-safe-publication-20261225'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 25
+    env:
+      OLD_BACKEND: 6fab445b61f5d21c019985e54d966e734643f47e
+      OLD_WEB: 515ddb84ad9c4c3134070dcd2c2629408892e6e0
+      NEW_BACKEND: d4b9cfa79a68bf99089357b66758607362a0e3b5
+      NEW_WEB: 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: publication
+      - name: Require successful exact-release isolated test run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/milaniumkz/reestr-gbo/actions/runs/51786293684 --jq 'select(.head_sha=="5c37b762a655121431d5a119c60bc4e4a0cc220a" and .conclusion=="success" and .status=="completed") | .id' | grep -qx 51786293684
+          gh api repos/milaniumkz/reestr-gbo/actions/runs/51786293684/jobs --jq '[.jobs[]|select(.conclusion=="success")|.name]|sort|join(",")' | grep -qx backend,web
+          python3 -B publication/strict-idle-tests.py
+          bash -n publication/scoped-photo-release.sh
+      - uses: actions/checkout@v4
+        with:
+          ref: d4b9cfa79a68bf99089357b66758607362a0e3b5
+          fetch-depth: 2
+          persist-credentials: false
+          path: backend-product
+      - uses: actions/checkout@v4
+        with:
+          ref: 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+          fetch-depth: 2
+          persist-credentials: false
+          path: web-product
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend-product/backend/package-lock.json
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+          cache: true
+      - name: Verify exact candidate parents and prepare narrow publication payload
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/ersi-photo-payload"
+          mkdir -p "$payload/backend/src/inspections" "$payload/backend/dist/src/inspections" "$payload/web"
+          cd backend-product
+          test "$(git rev-parse HEAD)" = "$NEW_BACKEND"
+          test "$(git rev-parse HEAD^)" = "$OLD_BACKEND"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = backend/src/inspections/inspection-drafts.service.ts
+          sha256sum backend/package.json backend/package-lock.json backend/prisma/schema.prisma > "$payload/backend-inputs.sha256"
+          old_source_hash="$(git show HEAD^:backend/src/inspections/inspection-drafts.service.ts | sha256sum | cut -d' ' -f1)"
+          printf '%s  %s\n' "$old_source_hash" backend/src/inspections/inspection-drafts.service.ts >> "$payload/backend-inputs.sha256"
+          (cd backend && npm ci && npm run prisma:generate && npm run build)
+          cp backend/src/inspections/inspection-drafts.service.ts "$payload/backend/src/inspections/"
+          for ext in js js.map d.ts; do
+            cp "backend/dist/src/inspections/inspection-drafts.service.$ext" "$payload/backend/dist/src/inspections/"
+          done
+          node --check "$payload/backend/dist/src/inspections/inspection-drafts.service.js"
+          cd ../web-product
+          test "$(git rev-parse HEAD)" = "$NEW_WEB"
+          test "$(git rev-parse HEAD^)" = "$OLD_WEB"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = lib/data/draft_write_recovery.dart
+          flutter pub get --enforce-lockfile
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
+          python3 scripts/stamp_web_frontend.py "$NEW_WEB"
+          printf '%s\n' "$NEW_WEB" > build/web/frontend-commit.txt
+          rsync -a build/web/ "$payload/web/"
+          cd ..
+          cp backend-product/ops/backup-reestr.sh "$payload/backup.sh"
+          cp publication/strict-idle-gate.py publication/scoped-photo-release.sh "$payload/"
+          cd "$payload"
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/payload.sha256"
+          mv "$RUNNER_TEMP/payload.sha256" .
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          log-public-key: false
+      - name: Publish only validated backend upload code and static web in quiet window
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/ersi-deploy-ssh"
+          mkdir -p "$d"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o ConnectTimeout=20)
+          server="${DEPLOY_USER}@${DEPLOY_HOST}"
+          # No actual staging or backup when the first read-only gate is blocked.
+          ssh "${sshopts[@]}" "$server" "python3 -I -B - '$OLD_BACKEND' '$OLD_WEB'" < publication/strict-idle-gate.py
+          remote="$(ssh "${sshopts[@]}" "$server" 'mktemp -d /tmp/reestr-photo-release.XXXXXXXX')"
+          [[ "$remote" =~ ^/tmp/reestr-photo-release\.[A-Za-z0-9]+$ ]]
+          clean_stage(){ ssh "${sshopts[@]}" "$server" "rm -rf -- '$remote'" >/dev/null 2>&1 || true; }
+          trap clean_stage EXIT
+          export RSYNC_RSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$d/known_hosts -o ServerAliveInterval=15 -o ServerAliveCountMax=6"
+          rsync -az "$RUNNER_TEMP/ersi-photo-payload/" "$server:$remote/"
+          # Guard and backup/validation performed on the host before publication;
+          # errors retained privately on host only when backup succeeds.
+          ssh "${sshopts[@]}" "$server" "bash '$remote/scoped-photo-release.sh' '$remote' '$OLD_BACKEND' '$OLD_WEB' '$NEW_BACKEND' '$NEW_WEB'"
+      - name: External public endpoints verification
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 20 https://ersigbo.kz/api/v1/health >/dev/null
+          curl --fail --silent --show-error --max-time 20 https://ersigbo.kz/frontend-commit.txt | grep -qx "$NEW_WEB"
+          curl --fail --silent --show-error --max-time 20 https://89-207-255-42.sslip.io/frontend-commit.txt | grep -qx "$NEW_WEB"
+          curl --fail --silent --show-error --max-time 20 https://ersigbo.kz/admin/ >/dev/null
+          echo VERIFIED_PUBLIC_MARKERS_AND_HEALTH
