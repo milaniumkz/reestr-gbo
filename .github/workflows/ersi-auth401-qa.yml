@@ -1,0 +1,53 @@
+name: ERSI authorization incident QA isolated
+on:
+  push:
+    branches: ['qa/ersi-auth401-20261226']
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+          persist-credentials: false
+          path: web
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          cache: true
+      - run: |
+          test "$(git -C web rev-parse HEAD)" = 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+          cp fixture/auth401_route_test.dart web/test/auth401_route_test.dart
+          cd web
+          flutter pub get
+          flutter test test/auth401_route_test.dart test/session_refresh_sync_test.dart test/session_password_test.dart
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      DATABASE_URL: ''
+      REDIS_URL: ''
+      OPENAI_API_KEY: ''
+      AI_API_KEY: ''
+      AI_PROVIDER: stub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d4b9cfa79a68bf99089357b66758607362a0e3b5
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.3'
+      - run: |
+          test "$(git rev-parse HEAD)" = d4b9cfa79a68bf99089357b66758607362a0e3b5
+          cd backend
+          npm ci --no-audit --no-fund
+          npx prisma generate
+          npm test -- --runInBand auth.service.spec.ts jwt-auth.guard.spec.ts personal-password.spec.ts
