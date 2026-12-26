@@ -1,0 +1,64 @@
+name: ERSI isolated exact-version rejected photo replacement
+on:
+  push:
+    branches: ['qa/ersi-photo-400-rejection-20261226']
+permissions:
+  contents: read
+jobs:
+  rejection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: before-publication
+            source: 6fab445b61f5d21c019985e54d966e734643f47e
+          - label: published-backend
+            source: d4b9cfa79a68bf99089357b66758607362a0e3b5
+    name: ${{ matrix.label }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: draft_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: migration_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://draft_test:isolated_test_only@127.0.0.1:5432/migration_test
+      REDIS_URL: ""
+      OPENAI_API_KEY: ""
+      AI_API_KEY: ""
+      AI_PROVIDER: stub
+      DRAFT_MIGRATION_TEST: isolated-only
+      MEDIA_SIGNING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+          path: product
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: product/backend/package-lock.json
+      - name: Verify exact checkout and use only ephemeral Postgres
+        env:
+          EXPECTED_SHA: ${{ matrix.source }}
+        run: |
+          set -euo pipefail
+          cd product
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          cd backend
+          npm ci
+          npx prisma migrate deploy
+          npm run prisma:generate
+          cp ../../fixture/rejection-fixture.ts scripts/rejection-fixture.ts
+          npx tsx scripts/rejection-fixture.ts
