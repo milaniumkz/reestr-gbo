@@ -15,7 +15,7 @@ UUID=re.compile(r'^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$')
 DRAFT=re.compile(r'^/api/v1/inspection-drafts(?:/([^/]+)(?:/(.*))?)?/?$')
 INS=re.compile(r'^/api/v1/inspections(?:/([^/]+)(?:/(.*))?)?/?$')
 METHODS={'GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'}
-ROUTES={'draft-photo','draft-list','draft-record','draft-attach','draft-claim','draft-heartbeat','draft-release','draft-other','inspection-list','inspection-record','inspection-status','inspection-submit','inspection-photo-list','inspection-photo-rotate','inspection-photo-other','inspection-other','inspection-draft-save','photo-moderation-check','photo-moderation-status','photo-moderation-other','other-api-photo','non-api-photo','other'}
+ROUTES={'draft-photo','draft-list','draft-record','draft-attach','draft-claim','draft-heartbeat','draft-release','draft-other','inspection-list','inspection-record','inspection-status','inspection-submit','inspection-photo-list','inspection-photo-rotate','inspection-photo-other','inspection-other','inspection-draft-save','photo-moderation-check','photo-moderation-status','photo-moderation-other','other-api-photo','non-api-photo','non-api-photo-storage','non-api-photo-admin','non-api-photo-technical','non-api-photo-assets','non-api-photo-cms','non-api-photo-root','other'}
 TARGET={'previous-12h','previous-18h','today-05h','postrelease-other'}
 PHASE={'before','release-second','after-before-morning','after-morning'}
 def route(path):
@@ -44,7 +44,12 @@ def route(path):
         if t.startswith('photos/'):return 'inspection-photo-other',i,None
         if PHOTO.search(path):return 'other-api-photo',i,None
         return 'inspection-other',i,None
-    if PHOTO.search(path):return ('other-api-photo' if path.startswith('/api/') else 'non-api-photo'),None,None
+    if PHOTO.search(path):
+        if path.startswith('/api/'):return 'other-api-photo',None,None
+        # Only fixed source-defined/static categories, never a path or arbitrary segment.
+        for prefix,tag in (('/storage/','storage'),('/admin/','admin'),('/technical/','technical'),('/assets/','assets'),('/wp-content/','cms'),('/wp-includes/','cms'),('/photos/','root'),('/files/','root')):
+            if path.startswith(prefix):return 'non-api-photo-'+tag,None,None
+        return 'non-api-photo',None,None
     return 'other',None,None
 def phase(s):return 'before' if s<PUBLICATION else 'release-second' if s==PUBLICATION else 'after-before-morning' if s<=MORNING else 'after-morning'
 def target(s,c):
@@ -160,6 +165,9 @@ def selftest():
     assert ['today-05h','GET','draft-photo',404,'later_exact_path_get_2xx',1] in r['relations']
     assert ['today-05h','GET','draft-photo',404,'later_same_id_delete',1] in r['relations']
     assert ['today-05h','GET','non-api-photo',404,'later_same_method_2xx',1] in r['relations']
+    assert route('/storage/inspections/example/photos/example')[0]=='non-api-photo-storage'
+    assert route('/wp-content/photos/example')[0]=='non-api-photo-cms'
+    assert route('/assets/photos/example')[0]=='non-api-photo-assets'
     assert i not in repr(r) and 'PRIVATE' not in repr(r) and 'SECRET' not in repr(r)
     print('synthetic method/error/lineage/privacy tests passed')
 if __name__=='__main__':
