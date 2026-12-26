@@ -8,7 +8,7 @@ REQUEST=re.compile(r'"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ([^\s"]+) HTTP/[\
 COMBINED=re.compile(r'^([^\s]+)\s+[^\s]+\s+[^\s]+\s+\[[^\]]+\]\s+"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) [^\s"]+ HTTP/[\d.]+"\s+\d{3}\s+\d+\s+"[^"]*"\s+"([^"]*)"')
 PAYMENT=re.compile(r'(?i)\b(payment[s]?|billing|invoice[s]?|refund[s]?|transaction[s]?|bank|wallet)\b|плат[её]ж|реквизит')
 METHODS={'GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'}
-ROUTES={'inspection-list','inspection-record','inspection-readiness','inspection-certificate-availability','inspection-location-resolve','inspection-draft-save','inspection-other','role-routing','draft-list','draft-record','draft-other','draft-photo','inspection-photo','photo-other','auth-refresh','auth-login','auth-me','auth-logout','other'}
+ROUTES={'inspection-list','inspection-record','inspection-readiness','inspection-certificate-availability','inspection-location-resolve','inspection-draft-save','inspection-other','role-routing','draft-list','draft-record','draft-claim','draft-heartbeat','draft-release','draft-attach','draft-other','draft-photo','inspection-photo','photo-other','auth-refresh','auth-login','auth-me','auth-logout','other'}
 CATEGORIES={'inspections','drafts','photos','role_routing','auth','other'}
 REASONS={'session_revoked','session_expired','account_blocked','password_change_required','session_version_changed','credentials_invalid','login_locked'}
 def classify(p):
@@ -23,6 +23,8 @@ def classify(p):
  if re.search(r'/inspection-drafts(?:/|$)',p):
   if re.fullmatch(r'/api/v1/inspection-drafts/?',p):return 'drafts','draft-list'
   if re.fullmatch(r'/api/v1/inspection-drafts/[^/]+/?',p):return 'drafts','draft-record'
+  if re.fullmatch(r'/api/v1/inspection-drafts/[^/]+/(claim|heartbeat|release)/?',p):return 'drafts','draft-'+p.rstrip('/').rsplit('/',1)[1]
+  if re.fullmatch(r'/api/v1/inspection-drafts/[^/]+/attach/[^/]+/?',p):return 'drafts','draft-attach'
   return 'drafts','draft-other'
  if re.search(r'/inspections/[^/]+/(?:submit|approve|reject|status|review-data|admin-data|quality-review(?:/|$)|quality(?:/|$))|/quality(?:/|$)',p):return 'role_routing','role-routing'
  if re.search(r'/inspections(?:/|$)',p):
@@ -98,6 +100,11 @@ def scan(lines):
   if any(ca=='auth' and r=='auth-refresh' and m=='POST' and c==401 for _,ca,m,r,c,_ in same):lineage[category,'later_refresh_401']+=1
   if any(ca=='auth' and r=='auth-login' and m=='POST' and success(c) for _,ca,m,r,c,_ in same):lineage[category,'later_login_ok']+=1
   if any(ca=='auth' and r=='auth-refresh' and m=='POST' and success(c) for ca,m,r,c,_ in same_sec):lineage[category,'same_second_refresh_ok']+=1
+  if any(ca=='auth' and r=='auth-refresh' and m=='POST' and success(c) for _,ca,m,r,c,_ in same) or any(ca=='auth' and r=='auth-refresh' and m=='POST' and success(c) for ca,m,r,c,_ in same_sec):lineage[category,'refresh_nearby_including_same_second']+=1
+  if any(a==target and m==method and 200<=c<300 for _,ca,m,r,c,a in same):lineage[category,'later_exact_2xx']+=1
+  if any(a==target and m==method and c==304 for _,ca,m,r,c,a in same):lineage[category,'later_exact_304']+=1
+  if any(a==target and m==method and 200<=c<300 for _,m,_,c,a in same_sec):lineage[category,'same_second_exact_2xx']+=1
+  if any(a==target and m==method and c==304 for _,m,_,c,a in same_sec):lineage[category,'same_second_exact_304']+=1
   matching=[dt for dt,ca,m,r,c,a in same if a==target and m==method and success(c)]
   if matching:
    lineage[category,'later_exact_request_ok']+=1
@@ -163,7 +170,7 @@ def validate(r):
  for ca,m,ro,hr,n in r['counts']:assert ca in CATEGORIES and m in METHODS and ro in ROUTES and type(hr) is int and 5<=hr<13 and type(n) is int and 0<n<1000000
  for m,ro,s,n in r['auth']:assert m in METHODS and ro.startswith('auth-') and ro in ROUTES and type(s) is int and 100<=s<=599 and type(n) is int and 0<n<1000000
  for ca,tag,n in r['lineage']:
-  assert ca in CATEGORIES and tag in {'total','no_alias','later_refresh_ok','later_refresh_401','later_login_ok','same_second_refresh_ok','later_exact_request_ok','refresh_then_exact_ok','no_later_exact_ok','same_second_exact_ok','later_exact_401'} and type(n) is int and 0<n<1000000
+  assert ca in CATEGORIES and tag in {'total','no_alias','later_refresh_ok','later_refresh_401','later_login_ok','same_second_refresh_ok','later_exact_request_ok','refresh_then_exact_ok','no_later_exact_ok','same_second_exact_ok','later_exact_401','refresh_nearby_including_same_second','later_exact_2xx','later_exact_304','same_second_exact_2xx','same_second_exact_304'} and type(n) is int and 0<n<1000000
  assert set(r['cover'])<={'untimed','window','excluded_payment','unparsed','parsed','other_route','no_client_alias'}
  assert set(r['reasons'])<=REASONS|{'unknown'}
  assert all(type(v) is int and 0<=v<1000000 for v in list(r['cover'].values())+list(r['reasons'].values()))
