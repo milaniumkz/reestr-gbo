@@ -1,0 +1,44 @@
+name: ERSI fixed photo error read-only observer
+on:
+  push:
+    branches: ['ops/ersi-photo-404-readonly-20261226']
+permissions:
+  contents: read
+concurrency:
+  group: safe-health-readonly
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/ops/ersi-photo-404-readonly-20261226'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -I -B observe.py --selftest
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          log-public-key: false
+      - name: Read fixed NGINX photo error aggregate
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/photo-404"
+          mkdir -p "$d"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          if ! timeout 120s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=20 -- "${DEPLOY_USER}@${DEPLOY_HOST}" 'python3 -I -B -' < observe.py > "$d/result" 2>"$d/private-stderr"; then echo PHOTO_AGGREGATE_UNAVAILABLE; exit 1; fi
+          python3 -I -B observe.py --validate < "$d/result" > "$d/aggregate.json"
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$d/aggregate.json" -out "$RUNNER_TEMP/photo-404.der" recipient-public.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ersi-photo-404-encrypted
+          path: ${{ runner.temp }}/photo-404.der
+          if-no-files-found: error
+          retention-days: 1
