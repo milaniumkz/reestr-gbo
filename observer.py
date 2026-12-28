@@ -325,6 +325,8 @@ class Incident(Observer):
         self.stats=collections.Counter()
         self.failure={}
         self.success={}
+        self.first_success={}
+        self.first_delete={}
         self.key=os.urandom(32)
         self.first_upload={}
         self.upload_events=[]
@@ -370,6 +372,14 @@ class Incident(Observer):
                     first,last,n=self.failure.get(fail,(stamp,stamp,0))
                     self.failure[fail]=(min(stamp,first),max(stamp,last),n+1)
                 else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
+            if code=='ok' and phase in {'before','incident'}:
+                if len(self.first_success)<self.max_keys or key in self.first_success:
+                    self.first_success[key]=min(stamp,self.first_success.get(key,stamp))
+                else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
+                if op=='draft-delete' and method=='DELETE' and key[1]:
+                    if len(self.first_delete)<self.max_keys or key[1] in self.first_delete:
+                        self.first_delete[key[1]]=min(stamp,self.first_delete.get(key[1],stamp))
+                    else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
             if code=='ok' and phase in {'incident','after','later'}:
                 if len(self.success)<self.max_keys or key in self.success:self.success[key]=max(stamp,self.success.get(key,stamp))
                 else:self.stats['coverage',source,'SOURCE_LIMIT']+=1
@@ -392,6 +402,14 @@ class Incident(Observer):
             self.stats['retry',op,status,'distinct_operation_keys']+=1
             self.stats['retry',op,status,'request_count']+=n
             if draft:by_status[status].add(draft)
+            if op=='save':
+                previous=self.first_success.get((op,draft,typ))
+                if previous and previous<first:self.stats['retry',op,status,'prior_ok_before_first_failure']+=1
+                if previous and previous<last:self.stats['retry',op,status,'prior_ok_before_last_failure']+=1
+            if op=='release' and status=='404' and draft:
+                previous=self.first_delete.get(draft)
+                if previous and previous<first:self.stats['retry',op,status,'delete_ok_before_first_failure']+=1
+                if previous and previous==first:self.stats['retry',op,status,'delete_ok_same_second_as_first_failure']+=1
             if self.success.get((op,draft,typ),BEFORE)>last:self.stats['retry',op,status,'later_ok_after_last_failure']+=1
             if self.success.get((op,draft,typ),BEFORE)>first:self.stats['retry',op,status,'later_ok_after_first_failure']+=1
         for status,drafts in by_status.items():self.stats['distinct','all-drafts',status]+=len(drafts)
@@ -420,7 +438,7 @@ def validate(rows):
         if k=='coverage' and len(fields)==2 and fields[0] in SOURCES and fields[1] in META|COVERAGE:pass
         elif k=='http' and len(fields)==4 and fields[0] in minutes and fields[1] in OPS and fields[2] in {'GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD'} and fields[3] in FAILS|{'ok','other'}:pass
         elif k=='reason' and len(fields)==3 and fields[0] in SOURCES-{'nginx'} and fields[1] in minutes and fields[2] in REASONS:pass
-        elif k=='retry' and len(fields)==3 and fields[0] in OPS and fields[1] in FAILS and fields[2] in {'distinct_operation_keys','request_count','later_ok_after_last_failure','later_ok_after_first_failure'}:pass
+        elif k=='retry' and len(fields)==3 and fields[0] in OPS and fields[1] in FAILS and fields[2] in {'distinct_operation_keys','request_count','later_ok_after_last_failure','later_ok_after_first_failure','prior_ok_before_first_failure','prior_ok_before_last_failure','delete_ok_before_first_failure','delete_ok_same_second_as_first_failure'}:pass
         elif k=='distinct' and len(fields)==2 and fields[0]=='all-drafts' and fields[1] in FAILS:pass
         elif k=='uploads' and len(fields)==2 and fields[0] in {'first_observed','repeat_observed'} and fields[1] in FAILS|{'ok','other'}:pass
         else:raise ValueError()
@@ -446,10 +464,18 @@ def selftest():
     scan('13:17:06','PATCH','inspections/FAKE/status',403)
     scan('13:17:07','DELETE','inspection-drafts/THIRD',403)
     scan('13:17:08','GET','inspection-drafts/THIRD',200)
+    scan('12:16:59','PUT','inspection-drafts/FAKE',200)
+    scan('12:17:05','DELETE','inspection-drafts/FOURTH',200)
+    scan('12:17:06','POST','inspection-drafts/FOURTH/release',404)
+    scan('12:17:07','DELETE','inspection-drafts/FIFTH',200)
+    scan('12:17:07','POST','inspection-drafts/FIFTH/release',404)
     c.scan('{"time":"2026-12-27T07:17:03Z","message":"DRAFT_IN_USE sample private"}','backend_file')
     rows=validate(c.report())
     assert ['http','07:17','save','PUT','409',2] in rows
     assert ['retry','save','409','later_ok_after_first_failure',1] in rows
+    assert ['retry','save','409','prior_ok_before_first_failure',1] in rows
+    assert ['retry','release','404','delete_ok_before_first_failure',1] in rows
+    assert ['retry','release','404','delete_ok_same_second_as_first_failure',1] in rows
     assert ['retry','save','409','later_ok_after_last_failure',1] not in rows
     assert ['retry','draft-detail','404','later_ok_after_last_failure',1] in rows
     assert ['retry','release','403','later_ok_after_last_failure',1] in rows
