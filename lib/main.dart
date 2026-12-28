@@ -557,6 +557,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _draftAuthorNames = <String, String>{};
   final _draftEditors = <String, String>{};
   final _releasedDraftIds = <String>{};
+  final _draftAccessDeniedIds = <String>{};
   final _draftReleases = <String, Future<void>>{};
   final _draftsWaitingForOnlineClaim = <String>{};
   String? _activeEditingDraftId;
@@ -579,6 +580,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (_draftReleases.containsKey(id)) return;
     _activeEditingDraftId = id;
     _releasedDraftIds.remove(id);
+    _draftAccessDeniedIds.remove(id);
     _draftLeaseTimer?.cancel();
     _draftLeaseTimer = Timer.periodic(const Duration(seconds: 45), (_) async {
       if (!mounted || currentUser?.id != owner || _activeEditingDraftId != id) {
@@ -1035,6 +1037,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _remoteDraftIds.clear();
     _draftsWaitingForOnlineClaim.clear();
     _draftsWaitingForConnection.clear();
+    _draftAccessDeniedIds.clear();
     _fullySyncedDraftIds.clear();
     _draftConflict = false;
     _openingDraft = false;
@@ -1204,6 +1207,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     if (!kIsWeb ||
         _checkingSelectedFile ||
         (_draftConflict && !retry) ||
+        (!retry &&
+            _draftAccessDeniedIds.contains(snapshot.fields['localDraftId'])) ||
         _releasedDraftIds.contains(snapshot.fields["localDraftId"])) {
       return;
     }
@@ -1218,7 +1223,10 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           generation < (_queuedDraftGenerations[queuedId] ?? 0)) {
         return;
       }
-      if (!mounted || currentUser?.id != owner || (_draftConflict && !retry)) {
+      if (!mounted ||
+          currentUser?.id != owner ||
+          (_draftConflict && !retry) ||
+          (!retry && _draftAccessDeniedIds.contains(queuedId))) {
         return;
       }
       final f = {...snapshot.fields}..remove('remoteVersion');
@@ -1357,6 +1365,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             _draftRetryTimer?.cancel();
             _draftConflict = false;
           }
+          _draftAccessDeniedIds.remove(id);
           final previousError = _draftSyncErrors.remove(id);
           _draftsWaitingForConnection.remove(id);
           if (_localDraftId == id &&
@@ -1370,6 +1379,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           if (screen < 15 || screen > 23) await _loadSavedDrafts();
         }
       } catch (error) {
+        if (mounted &&
+            currentUser?.id == owner &&
+            error is ApiException &&
+            error.statusCode == 403) {
+          _draftAccessDeniedIds.add(id);
+        }
         if (mounted && currentUser?.id == owner && _localDraftId == id) {
           if (isDraftTransportFailure(error)) {
             _draftsWaitingForConnection.add(id);
@@ -1391,8 +1406,14 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             _scheduleDraftRetry(owner, id, reclaim: expiredLease);
           } else {
             super.setState(() => apiState = message);
-            if (error is ApiException && error.statusCode == 409) {
+            if (error is ApiException &&
+                (error.statusCode == 403 || error.statusCode == 409)) {
+              // Permission and genuine revision refusals are not transport
+              // failures. Preserve local recovery and stop background writes
+              // until the inspector explicitly retries or reopens the draft.
               _draftConflict = true;
+              _draftRetryTimer?.cancel();
+              if (error.statusCode == 403) _draftLeaseTimer?.cancel();
             }
           }
         }
@@ -1686,6 +1707,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       )) {
         throw StateError('Черновик недоступен');
       }
+      // This was an explicit open, not a background retry. The restore has
+      // checked the signed-in owner and active organization before showing it.
+      _draftAccessDeniedIds.remove(draft.id);
     } catch (error) {
       if (mounted && currentUser?.id == owner && intent == _inspectionIntent) {
         final editing = _activeEditingDraftId;
@@ -4225,7 +4249,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     try {
       if (id != null) {
         await _recovery.clearDraft(owner, id);
-        if (kIsWeb) await repositories.inspections.removeDraft(id);
+        if (kIsWeb) {
+          await repositories.inspections.removeDraft(id);
+          // The server confirmed removal after an accepted quality submission.
+          // A subsequent release of that deleted draft is unnecessary.
+          if (_activeEditingDraftId == id) {
+            _activeEditingDraftId = null;
+            _draftLeaseTimer?.cancel();
+          }
+          _releasedDraftIds.add(id);
+        }
       } else {
         await _recovery.clear(owner);
       }
@@ -4380,7 +4413,11 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => apiState = message);
         await _persistInspectionRecovery();
-        if (mounted) _goToMissingInspectionStep(message);
+        if (mounted &&
+            !(error is ApiException &&
+                (error.statusCode == 403 || error.statusCode == 409))) {
+          _goToMissingInspectionStep(message);
+        }
       }
     } finally {
       if (mounted) setState(() => _inspectionSubmitting = false);

@@ -938,15 +938,21 @@ class InspectionRepository {
       .timeout(const Duration(seconds: 20))
       .then(_api.rememberDraftLease);
   Future<void> releaseDraft(String id, {String? editorToken}) async {
-    await retryDraftTransport(
-      () => _api
-          .postJson(
-            '/inspection-drafts/$id/release',
-            {},
-            extraHeaders: {'X-Draft-Editor': ?editorToken},
-          )
-          .timeout(const Duration(seconds: 15)),
-    );
+    try {
+      await retryDraftTransport(
+        () => _api
+            .postJson(
+              '/inspection-drafts/$id/release',
+              {},
+              extraHeaders: {'X-Draft-Editor': ?editorToken},
+            )
+            .timeout(const Duration(seconds: 15)),
+      );
+    } on ApiException catch (error) {
+      // A missing or no-longer-accessible draft cannot have a lease this
+      // caller can release. Do not treat this as success for writes or reads.
+      if (error.statusCode != 404) rethrow;
+    }
     if (editorToken == null || _api.draftEditorTokens[id] == editorToken) {
       _api.forgetDraftLease(id);
     }
@@ -992,6 +998,7 @@ class InspectionRepository {
     await _api
         .deleteJson('/inspection-drafts/$id')
         .timeout(const Duration(seconds: 20));
+    _api.forgetDraftLease(id);
   }
 
   Future<void> attachDraftFile(
