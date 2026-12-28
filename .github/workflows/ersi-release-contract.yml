@@ -1,0 +1,32 @@
+name: ERSI release endpoint isolated contract
+on:
+  push:
+    branches: ['qa/ersi-draft-release-contract-20261228']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@v4
+        with:
+          ref: 84e9b83f03a935d952f913eafb2b8540e031436b
+          persist-credentials: false
+          path: product
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+          cache: true
+      - run: |
+          set -euo pipefail
+          cd product
+          test "$(git rev-parse HEAD)" = 84e9b83f03a935d952f913eafb2b8540e031436b
+          flutter pub get --enforce-lockfile
+          cp ../fixture/release_contract_test.dart test/release_contract_test.dart
+          flutter test test/release_contract_test.dart
