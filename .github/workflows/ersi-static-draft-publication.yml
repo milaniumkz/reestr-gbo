@@ -1,0 +1,98 @@
+name: ERSI guarded draft recovery static web publication
+on:
+  push:
+    branches: ['ops/ersi-draft-web-guarded-release-20261229']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/ops/ersi-draft-web-guarded-release-20261229'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    env:
+      OLD_BACKEND: d4b9cfa79a68bf99089357b66758607362a0e3b5
+      OLD_WEB: 56646f3e2f54b307d9c7a8c9c459e573097ead8f
+      NEW_WEB: 84e9b83f03a935d952f913eafb2b8540e031436b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: publication
+      - name: Require exact successful isolated QA and passed evening preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/milaniumkz/reestr-gbo/actions/runs/52227090866 --jq 'select(.head_sha=="2de2ab84e6a8ceb84d6af2bcafabb3f9a34debc7" and .status=="completed" and .conclusion=="success")|.id' | grep -qx 52227090866
+          gh api repos/milaniumkz/reestr-gbo/actions/runs/52226632137 --jq 'select(.head_sha=="520a439c37e5b56150ac128f0bb535f39bd7e03b" and .status=="completed" and .conclusion=="success")|.id' | grep -qx 52226632137
+          gh api repos/milaniumkz/reestr-gbo/actions/runs/52462434943/attempts/2 --jq 'select(.head_sha=="35e72f8a608d5b17388e0b60c78dbb69e6dd71a5" and .status=="completed" and .conclusion=="success")|.id' | grep -qx 52462434943
+          python3 -B publication/strict-idle-tests.py
+          bash -n publication/publish-static-web.sh
+      - uses: actions/checkout@v4
+        with:
+          ref: 84e9b83f03a935d952f913eafb2b8540e031436b
+          fetch-depth: 2
+          persist-credentials: false
+          path: web-product
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.1'
+          channel: stable
+          cache: true
+      - name: Build immutable exact two-file frontend candidate only
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/ersi-web-payload"
+          mkdir -p "$payload/web"
+          cd web-product
+          test "$(git rev-parse HEAD)" = "$NEW_WEB"
+          test "$(git rev-parse HEAD^)" = "$OLD_WEB"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD | sort)" = "$(printf '%s\n' lib/data/repositories.dart lib/main.dart)"
+          flutter pub get --enforce-lockfile
+          flutter build web --release --pwa-strategy=none --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_MODE=production --dart-define=APP_VERSION="1.0.0+$(git rev-parse --short HEAD)"
+          python3 scripts/stamp_web_frontend.py "$NEW_WEB"
+          printf '%s\n' "$NEW_WEB" > build/web/frontend-commit.txt
+          rsync -a --exclude=/downloads build/web/ "$payload/web/"
+          cd ..
+          cp publication/strict-idle-gate.py publication/publish-static-web.sh "$payload/"
+          cd "$payload"
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/payload.sha256"
+          mv "$RUNNER_TEMP/payload.sha256" .
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          log-public-key: false
+      - name: Strict fresh gate before staging; guarded static-only atomic exchange
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/ersi-deploy-ssh"
+          mkdir -p "$d"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o ConnectTimeout=20)
+          server="${DEPLOY_USER}@${DEPLOY_HOST}"
+          ssh "${sshopts[@]}" "$server" "python3 -I -B - '$OLD_BACKEND' '$OLD_WEB'" < publication/strict-idle-gate.py
+          remote="$(ssh "${sshopts[@]}" "$server" 'mktemp -d /tmp/reestr-web-draft-release.XXXXXXXX')"
+          [[ "$remote" =~ ^/tmp/reestr-web-draft-release\.[A-Za-z0-9]+$ ]]
+          clean_stage(){ ssh "${sshopts[@]}" "$server" "rm -rf -- '$remote'" >/dev/null 2>&1 || true; }
+          trap clean_stage EXIT
+          export RSYNC_RSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$d/known_hosts -o ServerAliveInterval=15 -o ServerAliveCountMax=6"
+          rsync -az "$RUNNER_TEMP/ersi-web-payload/" "$server:$remote/"
+          ssh "${sshopts[@]}" "$server" "bash '$remote/publish-static-web.sh' '$remote'"
+      - name: Read-only public health and exact release marker
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 20 https://ersigbo.kz/api/v1/health >/dev/null
+          curl -fsS --max-time 20 https://ersigbo.kz/frontend-commit.txt | grep -qx "$NEW_WEB"
+          curl -fsS --max-time 20 https://89-207-255-42.sslip.io/frontend-commit.txt | grep -qx "$NEW_WEB"
+          curl -fsS --max-time 20 https://ersigbo.kz/admin/ >/dev/null
+          echo VERIFIED_PUBLIC_STATIC_MARKER_HEALTH_ADMIN
