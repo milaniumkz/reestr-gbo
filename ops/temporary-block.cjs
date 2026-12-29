@@ -1,7 +1,6 @@
 'use strict';
-const REQUEST_ID='owner-request-temporary-block-20261222-01';
+const REQUEST_ID='owner-request-temporary-block-20261223-both';
 const ACTION='user.block';
-const PHONES=['+77003985425','77003985425','87003985425','7003985425'];
 const CODES=new Set(['BACKUP_VERIFIED','DISK_RESERVE_LOW','BACKUP_FAILED','DUMP_VERSION','DUMP_SPACE','DUMP_LOGIN','DUMP_PERMISSIONS','DUMP_CONNECTION','DUMP_CHECK','ACCOUNT_NOT_ELIGIBLE','REFERENCE_ABSENT','NO_ACTIVE_SESSION','BLOCK_VERIFIED','ACCESS_ALREADY_AVAILABLE','GRANT_ALREADY_USED','GRANT_FAILED','OPERATION_COMPLETE']);
 function row(code,now){if(!CODES.has(code))throw Error('Invalid result');return{code,component:'identity',time:now.toISOString(),count:1};}
 function validate(rows){
@@ -10,18 +9,31 @@ function validate(rows){
  return rows;
 }
 async function block(tx,now){
- const users=await tx.user.findMany({where:{phone:{in:PHONES}},select:{id:true,fullName:true,isBlocked:true,memberships:{where:{role:{in:['inspector','inspection_org']},organization:{type:'inspection_org'}},select:{id:true}}},take:2});
- if(users.length!==1)return 'ACCOUNT_NOT_ELIGIBLE';
- const user=users[0];
- const name=user.fullName.trim().toLowerCase().split(/\s+/);
- if(!user.memberships.length||!name.includes('абылай')||!name.some(x=>['агайдаров','ағайдаров'].includes(x)))return 'ACCOUNT_NOT_ELIGIBLE';
+ const rows=await tx.user.findMany({select:{id:true,phone:true,fullName:true,isBlocked:true,memberships:{where:{role:{in:['inspector','inspection_org']},organization:{type:'inspection_org'}},select:{id:true}}}});
+ const targets=[];
+ const found=new Set();
+ let extra=false;
+ for(const u of rows){
+  const words=(u.fullName||'').trim().toLowerCase().replaceAll('ғ','г').split(/\s+/);
+  const phone=(u.phone||'').replace(/\D/g,'').slice(-10);
+  const arman=words.includes('джумадиев')&&words.includes('арман');
+  const abylai=words.includes('агайдаров')&&words.includes('абылай');
+  const known=['7003985431','7003115010','7003985425'].includes(phone);
+  if(!arman&&!abylai){if(known&&!u.isBlocked)extra=true;continue;}
+  if(!u.memberships.length||!known){if(!u.isBlocked)extra=true;continue;}
+  found.add(arman?'A':'B');
+  targets.push(u);
+ }
+ if(found.size!==2)return 'ACCOUNT_NOT_ELIGIBLE';
+ for(const user of targets){
  await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id} FOR UPDATE`;
- if(await tx.auditLog.findFirst({where:{action:ACTION,requestId:REQUEST_ID},select:{id:true}}))return 'GRANT_ALREADY_USED';
+ if(await tx.auditLog.findFirst({where:{action:ACTION,requestId:REQUEST_ID,entityId:user.id},select:{id:true}}))throw Error('Already applied');
  if(!user.isBlocked)await tx.user.update({where:{id:user.id},data:{isBlocked:true}});
  await tx.session.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:now}});
  if(!await tx.user.count({where:{id:user.id,isBlocked:true}})||await tx.session.count({where:{userId:user.id,revokedAt:null}}))throw Error('Verification failed');
  await tx.auditLog.create({data:{action:ACTION,requestId:REQUEST_ID,entity:'user',entityId:user.id,metadata:{reason:'Временная блокировка по запросу администратора до отмены',previouslyBlocked:user.isBlocked}}});
- return 'BLOCK_VERIFIED';
+ }
+ return extra?'REFERENCE_ABSENT':'BLOCK_VERIFIED';
 }
 function backup(){
  const fs=require('node:fs'),{spawnSync}=require('node:child_process');
@@ -50,7 +62,7 @@ function backup(){
 async function run(){
  const now=new Date();let db;
  try{
-  if(require('node:fs').readFileSync('/opt/reestr/app/VERSION','utf8').trim()!=='71354746eae592cfd653fc7479a5f2c39c10fab8')throw Error('Unexpected release');
+  if(require('node:fs').readFileSync('/opt/reestr/app/VERSION','utf8').trim()!=='6fab445b61f5d21c019985e54d966e734643f47e')throw Error('Unexpected release');
   const result=backup();
   if(result!=='BACKUP_VERIFIED'){console.log(JSON.stringify(row(result,now)));process.exitCode=1;return;}
   const fs=require('node:fs'),dotenv=require('/opt/reestr/app/backend/node_modules/dotenv');
