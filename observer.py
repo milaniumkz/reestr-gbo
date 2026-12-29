@@ -248,13 +248,13 @@ class Observer:
         self.point('COLLECTION_COMPLETE','collector',1)
 
 
-# Incident scope: Dec 27 2026 11:00–15:00 UTC+5. Compare one hour either side;
+# Incident scope: Dec 28 2026 10:00–18:00 UTC+5. Compare one hour either side;
 # aggregate only and use one-run keyed pseudonyms in memory.
 import hmac
 import hashlib
-START=dt.datetime(2026,12,27,6,tzinfo=UTC)
-END=START+dt.timedelta(hours=4)
-OBS_END=dt.datetime(2026,12,28,3,38,14,tzinfo=UTC)
+START=dt.datetime(2026,12,28,5,tzinfo=UTC)
+END=START+dt.timedelta(hours=8)
+OBS_END=dt.datetime(2026,12,29,3,12,40,tzinfo=UTC)
 FAILS={'403','404','409'}
 BEFORE=START-dt.timedelta(hours=1)
 AFTER=END+dt.timedelta(hours=1)
@@ -430,7 +430,7 @@ class Incident(Observer):
 
 def validate(rows):
     if not isinstance(rows,list) or not 1<=len(rows)<=20000:raise ValueError()
-    minutes={f'{h:02}:{m:02}' for h in range(5,11) for m in range(60)}
+    minutes={f'{h:02}:{m:02}' for h in range(4,14) for m in range(60)}
     seen=set()
     for row in rows:
         k,*fields,count=row
@@ -451,7 +451,7 @@ def validate(rows):
 def selftest():
     c=Incident();c.point('SOURCE_FOUND','nginx',1)
     def scan(time,method,route,code):
-        c.scan(f'CLIENT_PRIVATE [27/Dec/2026:{time} +0500] "{method} /api/v1/{route} HTTP/1.1" {code} 0','nginx')
+        c.scan(f'CLIENT_PRIVATE [28/Dec/2026:{time} +0500] "{method} /api/v1/{route} HTTP/1.1" {code} 0','nginx')
     scan('12:17:01','PUT','inspection-drafts/FAKE?fixture=secret',409)
     scan('12:17:02','PUT','inspection-drafts/FAKE',200)
     scan('12:17:03','PUT','inspection-drafts/FAKE',409)
@@ -469,7 +469,7 @@ def selftest():
     scan('12:17:06','POST','inspection-drafts/FOURTH/release',404)
     scan('12:17:07','DELETE','inspection-drafts/FIFTH',200)
     scan('12:17:07','POST','inspection-drafts/FIFTH/release',404)
-    c.scan('{"time":"2026-12-27T07:17:03Z","message":"DRAFT_IN_USE sample private"}','backend_file')
+    c.scan('{"time":"2026-12-28T07:17:03Z","message":"DRAFT_IN_USE sample private"}','backend_file')
     rows=validate(c.report())
     assert ['http','07:17','save','PUT','409',2] in rows
     assert ['retry','save','409','later_ok_after_first_failure',1] in rows
