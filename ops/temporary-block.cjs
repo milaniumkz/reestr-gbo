@@ -62,6 +62,7 @@ function backup(){
 async function run(){
  const now=new Date();let db;
  try{
+  const version=require("node:fs").readFileSync("/opt/reestr/app/VERSION","utf8").trim(); if(/^[a-f0-9]{7,40}$/.test(version))console.log("ERR_VERSION_"+version);process.exitCode=1;return;
   if(require('node:fs').readFileSync('/opt/reestr/app/VERSION','utf8').trim()!=='6fab445b61f5d21c019985e54d966e734643f47e')throw Error('Unexpected release');
   const result=backup();
   if(result!=='BACKUP_VERIFIED'){console.log(JSON.stringify(row(result,now)));process.exitCode=1;return;}
