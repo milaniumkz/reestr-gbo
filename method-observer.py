@@ -1,6 +1,6 @@
 import datetime as dt,collections,os,re,stat,subprocess,json,sys,hashlib,hmac
 UTC=dt.timezone.utc
-START=dt.datetime(2026,12,25,13,40,51,tzinfo=UTC)
+START=dt.datetime(2026,12,29,14,4,44,tzinfo=UTC)
 PATHS=('/var/log/nginx/access.log','/var/log/nginx/access.log.1')
 TIME=re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
 REQUEST=re.compile(r'"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ([^\s"]+) HTTP/[\d.]+"\s+(\d{3})\b')
@@ -119,7 +119,7 @@ def validate(r):
  return r
 def selftest():
  i='12345678-1234-1234-1234-123456789abc'
- def l(t,m,p,c):return f'PRIVATE [25/Dec/2026:13:41:{t:02} +0000] "{m} {p}?SECRET=1 HTTP/1.1" {c} 0'.encode()
+ def l(t,m,p,c):return f'PRIVATE [29/Dec/2026:14:05:{t:02} +0000] "{m} {p}?SECRET=1 HTTP/1.1" {c} 0'.encode()
  path='/api/v1/inspection-drafts/'+i
  lines=[l(1,'POST',path+'/files/a',408),l(2,'GET',path+'/files/a',200),l(3,'POST',path+'/files/b',200),l(4,'PUT',path,409),l(5,'PUT',path,200),l(6,'POST',path+'/attach/'+i,201),l(7,'PATCH','/api/v1/inspections/'+i+'/status',200)]
  rows,cover,g,*_=scan(lines,START+dt.timedelta(minutes=2))
