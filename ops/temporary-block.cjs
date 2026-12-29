@@ -27,11 +27,11 @@ async function block(tx,now){
  if(found.size!==2)return 'ACCOUNT_NOT_ELIGIBLE';
  for(const user of targets){
  await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id} FOR UPDATE`;
- if(await tx.auditLog.findFirst({where:{action:ACTION,requestId:REQUEST_ID,entityId:user.id},select:{id:true}}))throw Error('Already applied');
+ if(await tx.auditLog.findFirst({where:{action:ACTION,requestId:REQUEST_ID+"-"+user.id,entityId:user.id},select:{id:true}}))throw Error('Already applied');
  if(!user.isBlocked)await tx.user.update({where:{id:user.id},data:{isBlocked:true}});
  await tx.session.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:now}});
  if(!await tx.user.count({where:{id:user.id,isBlocked:true}})||await tx.session.count({where:{userId:user.id,revokedAt:null}}))throw Error('Verification failed');
- await tx.auditLog.create({data:{action:ACTION,requestId:REQUEST_ID,entity:'user',entityId:user.id,metadata:{reason:'Временная блокировка по запросу администратора до отмены',previouslyBlocked:user.isBlocked}}});
+ await tx.auditLog.create({data:{action:ACTION,requestId:REQUEST_ID+"-"+user.id,entity:'user',entityId:user.id,metadata:{reason:'Временная блокировка по запросу администратора до отмены',previouslyBlocked:user.isBlocked}}});
  }
  return extra?'REFERENCE_ABSENT':'BLOCK_VERIFIED';
 }
@@ -70,11 +70,11 @@ async function run(){
   const {PrismaClient}=require('/opt/reestr/app/backend/node_modules/@prisma/client');
   db=new PrismaClient({datasources:{db:{url:env.DATABASE_URL}},log:[]});
   const operationNow=new Date();
-  const code=await db.$transaction(tx=>block(tx,operationNow),{timeout:20000,isolationLevel:'Serializable'});
+  let code; for(let i=0;i<4;i++){try{code=await db.$transaction(tx=>block(tx,operationNow),{timeout:20000,isolationLevel:'Serializable'});break;}catch(e){if(e.code!=='P2034'||i===3)throw e;}}
   const rows=validate([row('BACKUP_VERIFIED',operationNow),row(code,operationNow),row('OPERATION_COMPLETE',operationNow)]);
   for(const r of rows)console.log(JSON.stringify(r));
   if(code!=='BLOCK_VERIFIED')process.exitCode=1;
- }catch{console.log(JSON.stringify(row('GRANT_FAILED',now)));process.exitCode=1;}
+ }catch(e){console.log('ERR_'+(/^P[0-9]{4}$/.test(e.code)?e.code:['Unexpected release','Already applied','Verification failed'].includes(e.message)?e.message.replace(/ /g,'_'):e.name));console.log(JSON.stringify(row('GRANT_FAILED',now)));process.exitCode=1;}
  finally{if(db)await db.$disconnect().catch(()=>{});}
 }
 if(require.main===module||process.argv[1]==='-'){
