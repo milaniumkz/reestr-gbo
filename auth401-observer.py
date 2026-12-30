@@ -1,6 +1,6 @@
 import collections as C, datetime as D, gzip, hashlib,hmac,json,os,re,stat,sys
 UTC=D.timezone.utc
-START=D.datetime(2026,12,28,5,0,tzinfo=UTC); END=D.datetime(2026,12,28,13,0,tzinfo=UTC)
+START=D.datetime(2026,12,29,4,0,tzinfo=UTC); END=D.datetime(2026,12,29,14,0,tzinfo=UTC)
 SCAN_START=START-D.timedelta(minutes=5); SCAN_END=END+D.timedelta(minutes=5)
 CAP=16*1024*1024
 TIME=re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
@@ -167,7 +167,7 @@ def validate(r):
  assert type(r['boundary_coverage']) is bool
  assert all(type(r[x]) is int and 0<=r[x]<=6 for x in ('sources','read_limited','missing','backend_sources','backend_limited'))
  assert all(re.fullmatch('[a-f0-9]{40}',r[x]) for x in ('backend','web'))
- for ca,m,ro,hr,n in r['counts']:assert ca in CATEGORIES and m in METHODS and ro in ROUTES and type(hr) is int and 5<=hr<13 and type(n) is int and 0<n<1000000
+ for ca,m,ro,hr,n in r['counts']:assert ca in CATEGORIES and m in METHODS and ro in ROUTES and type(hr) is int and 4<=hr<14 and type(n) is int and 0<n<1000000
  for m,ro,s,n in r['auth']:assert m in METHODS and ro.startswith('auth-') and ro in ROUTES and type(s) is int and 100<=s<=599 and type(n) is int and 0<n<1000000
  for ca,tag,n in r['lineage']:
   assert ca in CATEGORIES and tag in {'total','no_alias','later_refresh_ok','later_refresh_401','later_login_ok','same_second_refresh_ok','later_exact_request_ok','refresh_then_exact_ok','no_later_exact_ok','same_second_exact_ok','later_exact_401','refresh_nearby_including_same_second','later_exact_2xx','later_exact_304','same_second_exact_2xx','same_second_exact_304'} and type(n) is int and 0<n<1000000
@@ -177,12 +177,12 @@ def validate(r):
  assert r['cover'].get('window',0)==sum(r['cover'].get(x,0) for x in ('excluded_payment','unparsed','parsed'))
  return r
 def selftest():
- def l(t,m,p,c,ua='TEST-PRIVATE-UA',ip='192.0.2.5'):return f'{ip} - - [28/Dec/2026:05:00:{t:02} +0000] "{m} {p} HTTP/1.1" {c} 10 "-" "{ua}"'.encode()
+ def l(t,m,p,c,ua='TEST-PRIVATE-UA',ip='192.0.2.5'):return f'{ip} - - [29/Dec/2026:05:00:{t:02} +0000] "{m} {p} HTTP/1.1" {c} 10 "-" "{ua}"'.encode()
  target='/api/v1/inspections/certificate-number/PRIVATE-NO/availability?other=PRIVATE-VAL'
  rows,auth,lin,cover,*_=scan([l(1,'GET',target,401),l(2,'POST','/api/v1/auth/refresh',201),l(3,'GET',target,200),l(4,'GET','/api/v1/inspections',401,'OTHER'),l(5,'GET','/api/v1/inspections',304),l(6,'GET','/api/v1/inspection-drafts/private/files/a',401),l(7,'GET','/api/v1/inspection-drafts/private/files/a',200)])
  assert rows['inspections','GET','inspection-certificate-availability',5]==1 and lin['inspections','refresh_then_exact_ok']==1 and lin['inspections','no_later_exact_ok']==1 and lin['photos','later_exact_request_ok']==1
  assert all(x not in repr((rows,auth,lin,cover)) for x in ('PRIVATE-NO','PRIVATE-VAL','TEST-PRIVATE','192.0.2.5'))
- assert reason_scan([b'{"time":"2026-12-28T05:01:00Z","details":{"route":"/api/v1/inspections","statusCode":401,"reasonCode":"session_revoked"}}'])=={'session_revoked':1}
+ assert reason_scan([b'{"time":"2026-12-29T05:01:00Z","details":{"route":"/api/v1/inspections","statusCode":401,"reasonCode":"session_revoked"}}'])=={'session_revoked':1}
  print('Synthetic route/status/alias separation and safe reason tests PASS')
 try:
  if sys.argv[1:]==['--selftest']:selftest()
