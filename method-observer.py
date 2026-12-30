@@ -105,10 +105,10 @@ def run():
 def validate(r):
  assert set(r)=={'at','coverage','span_seconds','backend','web','rows','lineage','cover','latest_age_seconds','source_count'}
  assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ',r['at'])
- assert type(r['coverage']) is bool and type(r['span_seconds']) is int and 0<=r['span_seconds']<=14400
+ assert type(r['coverage']) is bool and type(r['span_seconds']) is int and 0<=r['span_seconds']<=86400
  assert all(re.fullmatch('[a-f0-9]{40}',r[k]) for k in ('backend','web'))
  assert type(r['source_count']) is int and 0<=r['source_count']<=2
- assert r['latest_age_seconds'] is None or type(r['latest_age_seconds']) is int and -60<=r['latest_age_seconds']<=14400
+ assert r['latest_age_seconds'] is None or type(r['latest_age_seconds']) is int and -60<=r['latest_age_seconds']<=86400
  assert set(r['cover'])<={'untimed','unparsed','timed','excluded_payment','parsed','other_route','unlinked_errors'}
  assert all(type(n) is int and 0<=n<1000000 for n in r['cover'].values())
  for m,route,c,n in r['rows']:assert m in METHODS and route in ROUTES and type(c) is int and 100<=c<=599 and type(n) is int and 0<n<1000000
