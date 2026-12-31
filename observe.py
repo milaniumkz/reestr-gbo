@@ -2,9 +2,9 @@
 # Read bounded, fixed NGINX access sources only; no DB/media/body/config access.
 import collections,datetime as dt,gzip,hashlib,hmac,json,os,re,stat,sys
 UTC=dt.timezone.utc
-START=dt.datetime(2026,12,25,7,tzinfo=UTC)
-PUBLICATION=dt.datetime(2026,12,25,13,40,50,tzinfo=UTC)
-MORNING=dt.datetime(2026,12,26,3,20,3,tzinfo=UTC)
+START=dt.datetime(2026,12,30,3,22,42,tzinfo=UTC)
+PUBLICATION=dt.datetime(2026,12,29,14,4,44,tzinfo=UTC)
+MORNING=dt.datetime(2026,12,31,3,22,42,tzinfo=UTC)
 PATHS=('/var/log/nginx/access.log','/var/log/nginx/access.log.1','/var/log/nginx/access.log.2.gz')
 CAP=32*1024*1024
 TIME=re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
@@ -16,7 +16,7 @@ DRAFT=re.compile(r'^/api/v1/inspection-drafts(?:/([^/]+)(?:/(.*))?)?/?$')
 INS=re.compile(r'^/api/v1/inspections(?:/([^/]+)(?:/(.*))?)?/?$')
 METHODS={'GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'}
 ROUTES={'draft-photo','draft-list','draft-record','draft-attach','draft-claim','draft-heartbeat','draft-release','draft-other','inspection-list','inspection-record','inspection-status','inspection-submit','inspection-photo-list','inspection-photo-rotate','inspection-photo-other','inspection-other','inspection-draft-save','photo-moderation-check','photo-moderation-status','photo-moderation-other','other-api-photo','non-api-photo','non-api-photo-storage','non-api-photo-admin','non-api-photo-technical','non-api-photo-assets','non-api-photo-cms','non-api-photo-root','other'}
-TARGET={'previous-12h','previous-18h','today-05h','postrelease-other'}
+TARGET={'previous-12h','today-05h'}
 PHASE={'before','release-second','after-before-morning','after-morning'}
 def route(path):
     if path.rstrip('/')=='/api/v1/inspections/photo-moderation/check':return 'photo-moderation-check',None,None
@@ -53,9 +53,8 @@ def route(path):
     return 'other',None,None
 def phase(s):return 'before' if s<PUBLICATION else 'release-second' if s==PUBLICATION else 'after-before-morning' if s<=MORNING else 'after-morning'
 def target(s,c):
-    if c==400 and s.date()==START.date() and s.hour in (7,13):return 'previous-12h' if s.hour==7 else 'previous-18h'
+    if c==409 and s.date()==START.date() and s.hour==7:return 'previous-12h'
     if c==404 and s.date()==MORNING.date() and s.hour==0:return 'today-05h'
-    if s>PUBLICATION and c in {400,404,408,409,500,501,502,503,504}:return 'postrelease-other'
     return None
 def tm(s):return s.strftime('%Y-%m-%dT%H:%MZ')
 def marker(path):
@@ -98,7 +97,13 @@ def scan(lines,now):
         if k:
             errors[k,phase(s),tm(s),method,r,code]+=1
             incidents.append((k,s,method,r,code,aid,ap))
-    # Counts are per observed failed request; do not suggest unique users.
+    # Distinct path/ID counts are aggregate, not unique users.
+    unique_paths=collections.defaultdict(set);unique_ids=collections.defaultdict(set)
+    for k,s,method,r,code,aid,ap in incidents:
+        if ap:unique_paths[k,method,r,code].add(ap)
+        if aid:unique_ids[k,method,r,code].add(aid)
+    for k,v in unique_paths.items():relations[k+('distinct_paths',)]=len(v)
+    for k,v in unique_ids.items():relations[k+('distinct_ids',)]=len(v)
     for k,s,method,r,code,aid,ap in incidents:
         relations[k,method,r,code,'requests']+=1
         previous=[(m,rr,c) for t,m,rr,c,a,p in events if t<s and ap and p==ap]
@@ -140,7 +145,7 @@ def collect():
     return r
 TIME_FMT=re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z')
 CT={'window','excluded_payment','parsed','unparsed','unparsed_photo_hint','untimed','overlong'}
-TAGS={'requests','id_linkable','no_later_exact_path_2xx'}|{a+'_exact_path_'+b+'_2xx' for a in ['prior','later'] for b in ['get','post']}|{a+'_same_method_2xx' for a in ['prior','later']}|{a+'_same_id_'+t for a in ['prior','later'] for t in ['detail','save','attach','delete','status','submit','inspection_detail']}
+TAGS={'requests','id_linkable','no_later_exact_path_2xx','distinct_paths','distinct_ids'}|{a+'_exact_path_'+b+'_2xx' for a in ['prior','later'] for b in ['get','post']}|{a+'_same_method_2xx' for a in ['prior','later']}|{a+'_same_id_'+t for a in ['prior','later'] for t in ['detail','save','attach','delete','status','submit','inspection_detail']}
 def validate(r):
     assert set(r)=={'counts','photos','errors','relations','at','start','coverage','limits','source_count','latest_age_seconds','backend','web'}
     assert TIME_FMT.fullmatch(r['at']) and r['start']==START.strftime('%Y-%m-%dT%H:%M:%SZ') and type(r['coverage']) is bool
@@ -156,11 +161,15 @@ def validate(r):
 def selftest():
     i='11111111-1111-1111-1111-111111111111'
     p='/api/v1/inspection-drafts/'+i
-    def l(sec,m,path,c):return f'PRIVATE [26/Dec/2026:00:00:{sec:02} +0000] "{m} {path}?SECRET=abc HTTP/1.1" {c} 0'.encode()
+    def l(sec,m,path,c):return f'PRIVATE [31/Dec/2026:00:00:{sec:02} +0000] "{m} {path}?SECRET=abc HTTP/1.1" {c} 0'.encode()
     lines=[l(0,'POST',p+'/files/a',200),l(1,'GET',p+'/files/a',404),l(2,'GET',p+'/files/b',200),l(3,'GET',p+'/files/a',200),l(4,'DELETE',p,200),l(5,'GET','/public/photos/no',404),l(6,'GET','/public/photos/no',200)]
+    lines += [f'PRIVATE [30/Dec/2026:07:00:{sec:02} +0000] "POST {p}/files/a?SECRET=abc HTTP/1.1" {code} 0'.encode() for sec,code in [(1,409),(2,409),(3,201)]]
     r,old,late=scan(lines,MORNING)
     r.update(dict(at=MORNING.strftime('%Y-%m-%dT%H:%M:%SZ'),start=START.strftime('%Y-%m-%dT%H:%M:%SZ'),coverage=False,limits=0,source_count=1,latest_age_seconds=10,backend='a'*40,web='b'*40))
     validate(r)
+    assert ['previous-12h','POST','draft-photo',409,'distinct_paths',1] in r['relations']
+    assert ['previous-12h','POST','draft-photo',409,'later_same_method_2xx',2] in r['relations']
+    assert ['today-05h','GET','draft-photo',404,'distinct_ids',1] in r['relations']
     assert ['today-05h','GET','draft-photo',404,'prior_exact_path_post_2xx',1] in r['relations']
     assert ['today-05h','GET','draft-photo',404,'later_exact_path_get_2xx',1] in r['relations']
     assert ['today-05h','GET','draft-photo',404,'later_same_id_delete',1] in r['relations']
