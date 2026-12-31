@@ -1,6 +1,6 @@
 import datetime as dt,collections,os,re,stat,subprocess,json,sys,hashlib,hmac
 UTC=dt.timezone.utc
-START=dt.datetime(2026,12,29,14,4,44,tzinfo=UTC)
+START=dt.datetime(2026,12,31,4,18,52,tzinfo=UTC)
 PATHS=('/var/log/nginx/access.log','/var/log/nginx/access.log.1')
 TIME=re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
 REQUEST=re.compile(r'"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ([^\s"]+) HTTP/[\d.]+"\s+(\d{3})\b')
