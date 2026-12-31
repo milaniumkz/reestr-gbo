@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reestr_ts_demo/data/draft_photo_singleflight.dart';
+import 'package:reestr_ts_demo/data/api_client.dart';
 
 void main() {
   test(
@@ -90,6 +91,68 @@ void main() {
       expect(queue.isCurrent('draft', 3), isFalse);
       expect(queue.isCurrent('draft', 4), isTrue);
       expect(queue.observe('other', 1), isTrue);
+    },
+  );
+
+  test(
+    'foreground exhaustion carries read-first requirement into later background checkpoint',
+    () async {
+      final state = DraftWriteAcknowledgements();
+      const key = ('owner', 'org', 'draft', 'photo-slot');
+      final calls = <bool>[];
+      Future<void> noWait(Duration _) async {}
+      await expectLater(
+        state.run(key, (readFirst) async {
+          calls.add(readFirst);
+          throw const ApiException(503, 'unknown acknowledgement');
+        }, wait: noWait),
+        throwsA(isA<ApiException>()),
+      );
+      expect(calls, [false, true, true]);
+      expect(
+        await state.run(key, (readFirst) async {
+          calls.add(readFirst);
+          return 1;
+        }, wait: noWait),
+        1,
+      );
+      expect(calls, [false, true, true, true]);
+      await state.run(key, (readFirst) async {
+        expect(readFirst, isFalse);
+      });
+    },
+  );
+  test(
+    'uncertainty is scoped by owner org draft and slot; typed conflict stops it',
+    () async {
+      final state = DraftWriteAcknowledgements();
+      const key = ('owner', 'org', 'draft', 'slot');
+      await expectLater(
+        state.run(key, (_) async {
+          throw const ApiException(500, 'unknown');
+        }),
+        throwsA(isA<ApiException>()),
+      );
+      for (final other in [
+        ('other', 'org', 'draft', 'slot'),
+        ('owner', 'other', 'draft', 'slot'),
+        ('owner', 'org', 'other', 'slot'),
+        ('owner', 'org', 'draft', 'other'),
+      ]) {
+        await state.run(other, (readFirst) async {
+          expect(readFirst, isFalse);
+        });
+      }
+      await expectLater(
+        state.run(key, (readFirst) async {
+          expect(readFirst, isTrue);
+          throw const ApiException(409, 'busy', code: 'DRAFT_BUSY');
+        }),
+        throwsA(isA<ApiException>()),
+      );
+      await state.run(key, (readFirst) async {
+        expect(readFirst, isFalse);
+      });
     },
   );
 }

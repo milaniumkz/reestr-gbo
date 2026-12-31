@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'api_client.dart';
+import 'draft_transport_retry.dart';
+
 /// The photo confirmation callback can be invoked again before its first
 /// asynchronous local checkpoint finishes. Join only the identical original
 /// for the same account, organization, draft and slot; don't join a replacement.
@@ -48,4 +51,32 @@ class DraftCheckpointGenerations {
   bool isCurrent(String id, int generation) => generation >= (_latest[id] ?? 0);
 
   void clear() => _latest.clear();
+}
+
+/// Carry an ambiguous write across the foreground and background queues for
+/// the same draft/slot. An exhausted foreground retry must not reset the
+/// evidence requirement when the local outbox retries later.
+class DraftWriteAcknowledgements {
+  final _uncertain = <Object>{};
+
+  Future<T> run<T>(
+    Object key,
+    Future<T> Function(bool readFirst) operation, {
+    Future<void> Function(Duration)? wait,
+  }) => retryDraftTransport(() async {
+    final readFirst = !_uncertain.add(key);
+    try {
+      final result = await operation(readFirst);
+      _uncertain.remove(key);
+      return result;
+    } catch (error) {
+      if (!isDraftTransportFailure(error) &&
+          !(error is ApiException && error.statusCode >= 500)) {
+        _uncertain.remove(key);
+      }
+      rethrow;
+    }
+  }, wait: wait);
+
+  void clear() => _uncertain.clear();
 }

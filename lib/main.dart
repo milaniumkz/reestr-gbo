@@ -1032,6 +1032,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     _localDraftId = null;
     _savedDrafts = [];
     _pendingDraftPhotos.clear();
+    _draftWriteAcknowledgements.clear();
+    _queuedDraftGenerations.clear();
     _draftVersions.clear();
     _draftFiles.clear();
     _draftFieldJson.clear();
@@ -1200,6 +1202,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _snapshotGenerations = Expando<int>();
   final _queuedDraftGenerations = DraftCheckpointGenerations();
   final _photoChecks = DraftPhotoSingleFlight();
+  final _draftWriteAcknowledgements = DraftWriteAcknowledgements();
 
   void _queueDraftSync(
     String owner,
@@ -1252,15 +1255,23 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         Future<Map<String, dynamic>> Function(int) write, {
         String? photoType,
       }) {
-        var retried = false;
-        return retryDraftTransport(() {
-          final readFirst = retried;
-          retried = true;
-          return recoverDraftWrite(
+        return _draftWriteAcknowledgements.run(
+          (owner, org, id, photoType),
+          (readFirst) => recoverDraftWrite(
             readBeforeWrite: readFirst,
-            write: write,
+            write: (expected) {
+              if (!mounted || currentUser?.id != owner) {
+                throw const ApiException(403, 'Заполнение инспекции прервано');
+              }
+              return write(expected);
+            },
             onMismatch: ClientTelemetry.recordDraftMismatch,
-            read: () => repositories.inspections.draft(id),
+            read: () {
+              if (!mounted || currentUser?.id != owner) {
+                throw const ApiException(403, 'Заполнение инспекции прервано');
+              }
+              return repositories.inspections.draft(id);
+            },
             id: id,
             owner: _draftAuthors[id] ?? owner,
             organizationId: org,
@@ -1278,8 +1289,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
                     jsonDecode(_draftFieldJson[id]!) as Map,
                   ),
             photoType: photoType,
-          );
-        });
+          ),
+        );
       }
 
       try {
@@ -3635,6 +3646,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     PickedLocalFile file,
   ) async {
     final owner = currentUser?.id, id = _localDraftId;
+    final org = _currentInspectionOrganization?.id;
+    bool sameContext() =>
+        mounted &&
+        currentUser?.id == owner &&
+        _localDraftId == id &&
+        _currentInspectionOrganization?.id == org;
     if (!kIsWeb || !_canRecover || owner == null || id == null) {
       return repositories.inspections.checkPhoto(
         type: type,
@@ -3643,7 +3660,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       );
     }
     final task = _remoteDraftQueue.then((_) async {
-      if (!mounted || currentUser?.id != owner || _localDraftId != id) {
+      if (!sameContext()) {
         throw StateError('Заполнение инспекции прервано');
       }
       if (_draftConflict) {
@@ -3676,21 +3693,29 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final checksum = _draftHashes[file.bytes] ??= sha256
           .convert(file.bytes)
           .toString();
-      var retried = false;
-      final record = await retryDraftTransport(() {
-        final readFirst = retried;
-        retried = true;
-        return recoverDraftWrite(
+      final record = await _draftWriteAcknowledgements.run(
+        (owner, fields['organizationId'] as String, id, slot),
+        (readFirst) => recoverDraftWrite(
           readBeforeWrite: readFirst,
           onMismatch: ClientTelemetry.recordDraftMismatch,
-          write: (expected) => repositories.inspections.saveDraftFile(
-            id,
-            slot,
-            expected,
-            file.name,
-            file.bytes,
-          ),
-          read: () => repositories.inspections.draft(id),
+          write: (expected) {
+            if (!sameContext()) {
+              throw const ApiException(403, 'Заполнение инспекции прервано');
+            }
+            return repositories.inspections.saveDraftFile(
+              id,
+              slot,
+              expected,
+              file.name,
+              file.bytes,
+            );
+          },
+          read: () {
+            if (!sameContext()) {
+              throw const ApiException(403, 'Заполнение инспекции прервано');
+            }
+            return repositories.inspections.draft(id);
+          },
           id: id,
           owner: _draftAuthors[id] ?? owner,
           organizationId: fields['organizationId'] as String,
@@ -3700,9 +3725,9 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           knownPhotoChecksums: known,
           knownFields: fields,
           photoType: slot,
-        );
-      });
-      if (!mounted || currentUser?.id != owner || _localDraftId != id) {
+        ),
+      );
+      if (!sameContext()) {
         throw StateError('Заполнение инспекции прервано');
       }
       _draftVersions[id] = (record['version'] as num).toInt();
@@ -3762,11 +3787,16 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         currentUser?.id == owner &&
         _currentInspectionOrganization?.id == org &&
         (id == null || _localDraftId == id);
-    await _persistInspectionRecovery(immediateRemote: true, retryRemote: true);
-    if (!sameContext()) throw StateError('Заполнение инспекции прервано');
-    // Capture the ID assigned by the initial local checkpoint, if necessary.
+    final checkpoint = _persistInspectionRecovery(
+      immediateRemote: true,
+      retryRemote: true,
+    );
+    // The checkpoint assigns a new ID synchronously before its first await.
+    // Bind that ID now, not after storage, when the user may have switched.
     id ??= _localDraftId;
     final checkpointId = id;
+    await checkpoint;
+    if (!sameContext()) throw StateError('Заполнение инспекции прервано');
     if (_canRecover &&
         owner != null &&
         checkpointId != null &&
