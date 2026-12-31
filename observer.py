@@ -406,6 +406,10 @@ class Incident(Observer):
                 previous=self.first_success.get((op,draft,typ))
                 if previous and previous<first:self.stats['retry',op,status,'prior_ok_before_first_failure']+=1
                 if previous and previous<last:self.stats['retry',op,status,'prior_ok_before_last_failure']+=1
+                if draft and status in {'403','409'}:
+                    for action in ('attach','draft-delete','claim','draft-detail','heartbeat','release'):
+                        if any(same==draft and name==action and t>last for (name,same,path_alias),t in self.success.items()):
+                            self.stats['retry',op,status,'later_same_draft_'+action]+=1
             if op=='release' and status=='404' and draft:
                 previous=self.first_delete.get(draft)
                 if previous and previous<first:self.stats['retry',op,status,'delete_ok_before_first_failure']+=1
@@ -438,7 +442,7 @@ def validate(rows):
         if k=='coverage' and len(fields)==2 and fields[0] in SOURCES and fields[1] in META|COVERAGE:pass
         elif k=='http' and len(fields)==4 and fields[0] in minutes and fields[1] in OPS and fields[2] in {'GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD'} and fields[3] in FAILS|{'ok','other'}:pass
         elif k=='reason' and len(fields)==3 and fields[0] in SOURCES-{'nginx'} and fields[1] in minutes and fields[2] in REASONS:pass
-        elif k=='retry' and len(fields)==3 and fields[0] in OPS and fields[1] in FAILS and fields[2] in {'distinct_operation_keys','request_count','later_ok_after_last_failure','later_ok_after_first_failure','prior_ok_before_first_failure','prior_ok_before_last_failure','delete_ok_before_first_failure','delete_ok_same_second_as_first_failure'}:pass
+        elif k=='retry' and len(fields)==3 and fields[0] in OPS and fields[1] in FAILS and fields[2] in {'distinct_operation_keys','request_count','later_ok_after_last_failure','later_ok_after_first_failure','prior_ok_before_first_failure','prior_ok_before_last_failure','delete_ok_before_first_failure','delete_ok_same_second_as_first_failure'}|{'later_same_draft_'+x for x in ('attach','draft-delete','claim','draft-detail','heartbeat','release')}:pass
         elif k=='distinct' and len(fields)==2 and fields[0]=='all-drafts' and fields[1] in FAILS:pass
         elif k=='uploads' and len(fields)==2 and fields[0] in {'first_observed','repeat_observed'} and fields[1] in FAILS|{'ok','other'}:pass
         else:raise ValueError()
@@ -474,6 +478,7 @@ def selftest():
     assert ['http','07:17','save','PUT','409',2] in rows
     assert ['retry','save','409','later_ok_after_first_failure',1] in rows
     assert ['retry','save','409','prior_ok_before_first_failure',1] in rows
+    assert ['retry','save','409','later_same_draft_claim',1] in rows
     assert ['retry','release','404','delete_ok_before_first_failure',1] in rows
     assert ['retry','release','404','delete_ok_same_second_as_first_failure',1] in rows
     assert ['retry','save','409','later_ok_after_last_failure',1] not in rows
