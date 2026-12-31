@@ -33,7 +33,7 @@ jobs:
           mkdir -p "$d"
           printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
           set +e
-          timeout 100s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=20 -- "${DEPLOY_USER}@${DEPLOY_HOST}" 'python3 -I -B - d4b9cfa79a68bf99089357b66758607362a0e3b5 56646f3e2f54b307d9c7a8c9c459e573097ead8f' < strict-idle-gate.py > "$d/result" 2>"$d/private-stderr"
+          timeout 100s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=20 -- "${DEPLOY_USER}@${DEPLOY_HOST}" 'python3 -I -B - d4b9cfa79a68bf99089357b66758607362a0e3b5 84e9b83f03a935d952f913eafb2b8540e031436b' < strict-idle-gate.py > "$d/result" 2>"$d/private-stderr"
           rc=$?
           set -e
           # Only schema-validated counts and release markers leave the runner.
