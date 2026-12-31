@@ -436,4 +436,199 @@ void main() {
       expect(reason, 'fields.inspectionPosition');
     },
   );
+
+  test(
+    'photo acknowledgement tolerates navigation only and avoids another upload',
+    () async {
+      var writes = 0;
+      final result = await recoverDraftWrite(
+        write: (_) async {
+          writes++;
+          throw unavailable;
+        },
+        read: () async => row(
+          data: {...fields, 'screen': 20},
+          files: {
+            'primary_vehicle': {'checksum': 'original'},
+          },
+        ),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoType: 'primary_vehicle',
+        photoChecksums: {'primary_vehicle': 'original'},
+        knownPhotoChecksums: {},
+      );
+      expect(result['version'], 2);
+      expect(writes, 1);
+    },
+  );
+  test(
+    'outer transport retry reads first instead of replaying stale POST',
+    () async {
+      var writes = 0;
+      final result = await recoverDraftWrite(
+        readBeforeWrite: true,
+        write: (_) async {
+          writes++;
+          throw StateError('no repeat');
+        },
+        read: () async => row(
+          files: {
+            'primary_vehicle': {'checksum': 'original'},
+          },
+        ),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoType: 'primary_vehicle',
+        photoChecksums: {'primary_vehicle': 'original'},
+        knownPhotoChecksums: {},
+      );
+      expect(result['version'], 2);
+      expect(writes, 0);
+    },
+  );
+  test(
+    'read-before-write retries only after compatible authoritative read',
+    () async {
+      final writes = <int>[];
+      await recoverDraftWrite(
+        readBeforeWrite: true,
+        write: (v) async {
+          writes.add(v);
+          return row(
+            version: 3,
+            files: {
+              'primary_vehicle': {'checksum': 'original'},
+            },
+          );
+        },
+        read: () async => row(),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoType: 'primary_vehicle',
+        photoChecksums: {'primary_vehicle': 'original'},
+        knownPhotoChecksums: {},
+      );
+      expect(writes, [2]);
+    },
+  );
+  test(
+    'read-before-write foreign photo stops as conflict without POST',
+    () async {
+      var writes = 0;
+      await expectLater(
+        recoverDraftWrite(
+          readBeforeWrite: true,
+          write: (_) async {
+            writes++;
+            return row();
+          },
+          read: () async => row(
+            files: {
+              'primary_vehicle': {'checksum': 'foreign'},
+            },
+          ),
+          id: 'draft',
+          owner: 'inspector',
+          organizationId: 'org',
+          version: 1,
+          fields: fields,
+          photoType: 'primary_vehicle',
+          photoChecksums: {'primary_vehicle': 'original'},
+          knownPhotoChecksums: {},
+        ),
+        throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 409)),
+      );
+      expect(writes, 0);
+    },
+  );
+  for (final code in [
+    'DRAFT_BUSY',
+    'DRAFT_DELIVERED',
+    'DRAFT_LEASE_REQUIRED',
+  ]) {
+    test(
+      'typed conflict $code cannot be treated as committed photo or retried',
+      () async {
+        var reads = 0;
+        final denied = ApiException(409, 'denied', code: code);
+        await expectLater(
+          recoverDraftWrite(
+            write: (_) async => throw denied,
+            read: () async {
+              reads++;
+              return row(
+                files: {
+                  'primary_vehicle': {'checksum': 'original'},
+                },
+              );
+            },
+            id: 'draft',
+            owner: 'inspector',
+            organizationId: 'org',
+            version: 1,
+            fields: fields,
+            photoType: 'primary_vehicle',
+            photoChecksums: {'primary_vehicle': 'original'},
+            knownPhotoChecksums: {},
+          ),
+          throwsA(same(denied)),
+        );
+        expect(reads, 0);
+      },
+    );
+  }
+  test('read-before-write cannot recreate a missing existing draft', () async {
+    var writes = 0;
+    await expectLater(
+      recoverDraftWrite(
+        readBeforeWrite: true,
+        write: (_) async {
+          writes++;
+          return row();
+        },
+        read: () async => throw const ApiException(404, 'gone'),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 1,
+        fields: fields,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      ),
+      throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 404)),
+    );
+    expect(writes, 0);
+  });
+  test(
+    'authoritative absence permits only new draft create with fixed version zero',
+    () async {
+      final writes = <int>[];
+      await recoverDraftWrite(
+        readBeforeWrite: true,
+        write: (v) async {
+          writes.add(v);
+          return row(version: 1);
+        },
+        read: () async => throw const ApiException(404, 'not created'),
+        id: 'draft',
+        owner: 'inspector',
+        organizationId: 'org',
+        version: 0,
+        fields: fields,
+        photoChecksums: {},
+        knownPhotoChecksums: {},
+      );
+      expect(writes, [0]);
+    },
+  );
 }

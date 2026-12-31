@@ -132,6 +132,7 @@ Future<DraftRecord> recoverDraftWrite({
   DraftRecord? knownFields,
   String? photoType,
   void Function(String? reason)? onMismatch,
+  bool readBeforeWrite = false,
 }) async {
   final conflict = ApiException(409, draftSyncConflictMessage);
   bool compatible(DraftRecord row) {
@@ -159,6 +160,13 @@ Future<DraftRecord> recoverDraftWrite({
     return true;
   }
 
+  bool recoverable(Object error) =>
+      error is! ApiException ||
+      (error.statusCode == 409 && error.code == null) ||
+      error.statusCode == 408 ||
+      error.statusCode >= 500 ||
+      error.statusCode == 0;
+
   bool applied(DraftRecord row) {
     if (!compatible(row)) {
       onMismatch?.call(
@@ -172,7 +180,13 @@ Future<DraftRecord> recoverDraftWrite({
       );
       return false;
     }
-    if (!_equal(_form(row['fields'] as Map), _form(fields))) {
+    // A photo POST never changes the form. A navigation-only checkpoint
+    // can advance during a lost acknowledgement; exact bytes and all business
+    // fields still have to match before confirming the upload.
+    final matchesForm = photoType == null
+        ? _equal(_form(row['fields'] as Map), _form(fields))
+        : _sameForm(row['fields'] as Map, fields);
+    if (!matchesForm) {
       final a = _form(row['fields'] as Map), b = _form(fields);
       final changed = {
         ...a.keys,
@@ -191,25 +205,44 @@ Future<DraftRecord> recoverDraftWrite({
   }
 
   try {
+    if (readBeforeWrite) {
+      // A transport retry must read first; the previous write may have
+      // committed even though its status lookup failed.
+      throw const ApiException(503, draftSyncConflictMessage);
+    }
     final row = await write(version);
     if (!applied(row)) throw conflict;
     onMismatch?.call(null);
     return row;
   } catch (error, stack) {
-    if (error is ApiException &&
-        error.statusCode != 409 &&
-        error.statusCode != 408 &&
-        error.statusCode < 500) {
-      rethrow;
-    }
+    if (!recoverable(error)) rethrow;
     // Transport errors/timeouts can occur after the write has committed.
     DraftRecord remote;
     try {
       remote = await read();
-    } catch (_) {
+    } catch (readError) {
+      // Only an authoritative 404 may confirm an absent brand-new draft.
+      // Its fixed UUID and server version/unique constraint fence races.
+      if (version == 0 &&
+          photoType == null &&
+          readError is ApiException &&
+          readError.statusCode == 404) {
+        if (readBeforeWrite) {
+          final created = await write(0);
+          if (!applied(created)) throw conflict;
+          onMismatch?.call(null);
+          return created;
+        }
+        // Let the bounded outer transport retry confirm absence before create.
+        Error.throwWithStackTrace(error, stack);
+      }
+      if (readError is ApiException && !recoverable(readError)) rethrow;
       Error.throwWithStackTrace(error, stack);
     }
-    if (!compatible(remote)) Error.throwWithStackTrace(error, stack);
+    if (!compatible(remote)) {
+      if (error is ApiException && error.statusCode == 409) rethrow;
+      throw conflict;
+    }
     if (applied(remote)) {
       onMismatch?.call(null);
       return remote;
@@ -225,7 +258,8 @@ Future<DraftRecord> recoverDraftWrite({
         !sameFormForPhoto &&
         !sameFormForCheckpoint &&
         !_canRebaseWithoutChangingForm(remote, fields, knownFields)) {
-      Error.throwWithStackTrace(error, stack);
+      if (error is ApiException && error.statusCode == 409) rethrow;
+      throw conflict;
     }
     // The rebase write itself can commit and lose its response. Before the
     // outer transport retry sends the old revision again, confirm only an
@@ -234,19 +268,21 @@ Future<DraftRecord> recoverDraftWrite({
     try {
       retried = await write((remote['version'] as num).toInt());
     } catch (retryError, retryStack) {
-      if (retryError is ApiException &&
-          retryError.statusCode != 409 &&
-          retryError.statusCode != 408 &&
-          retryError.statusCode < 500) {
-        rethrow;
-      }
+      if (!recoverable(retryError)) rethrow;
       DraftRecord confirmed;
       try {
         confirmed = await read();
-      } catch (_) {
+      } catch (readError) {
+        if (readError is ApiException && !recoverable(readError)) rethrow;
         Error.throwWithStackTrace(retryError, retryStack);
       }
       if (!applied(confirmed)) {
+        // A known incompatible row is not an outage. An unchanged compatible
+        // row can still be retried only after a new exact read.
+        if (!compatible(confirmed) ||
+            !_sameForm(confirmed['fields'] as Map, remote['fields'] as Map)) {
+          throw conflict;
+        }
         Error.throwWithStackTrace(retryError, retryStack);
       }
       onMismatch?.call(null);

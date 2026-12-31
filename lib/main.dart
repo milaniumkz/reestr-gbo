@@ -2,6 +2,7 @@ import 'data/draft_restore_policy.dart';
 import 'platform/draft_exit.dart';
 import 'platform/inspection_navigation.dart';
 import 'data/draft_transport_retry.dart';
+import 'data/draft_photo_singleflight.dart';
 import 'data/inspection_position.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -1197,7 +1198,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
   final _fullySyncedDraftIds = <String>{};
   final _draftGenerations = <String, int>{};
   final _snapshotGenerations = Expando<int>();
-  final _queuedDraftGenerations = <String, int>{};
+  final _queuedDraftGenerations = DraftCheckpointGenerations();
+  final _photoChecks = DraftPhotoSingleFlight();
 
   void _queueDraftSync(
     String owner,
@@ -1215,12 +1217,15 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     final queuedId = snapshot.fields['localDraftId'] as String?;
     final generation = _snapshotGenerations[snapshot] ??=
         _draftGenerations[queuedId] ?? 0;
-    if (queuedId != null) _queuedDraftGenerations[queuedId] = generation;
+    if (queuedId != null &&
+        !_queuedDraftGenerations.observe(queuedId, generation)) {
+      return;
+    }
     _remoteDraftQueue = _remoteDraftQueue.then((_) async {
       // Coalesce queued edits during slow uploads/outages. The last full
       // snapshot includes all fields and originals; do not replay old forms.
       if (queuedId != null &&
-          generation < (_queuedDraftGenerations[queuedId] ?? 0)) {
+          !_queuedDraftGenerations.isCurrent(queuedId, generation)) {
         return;
       }
       if (!mounted ||
@@ -1246,30 +1251,37 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         int version,
         Future<Map<String, dynamic>> Function(int) write, {
         String? photoType,
-      }) => retryDraftTransport(
-        () => recoverDraftWrite(
-          write: write,
-          onMismatch: ClientTelemetry.recordDraftMismatch,
-          read: () => repositories.inspections.draft(id),
-          id: id,
-          owner: _draftAuthors[id] ?? owner,
-          organizationId: org,
-          version: version,
-          fields: f,
-          photoChecksums: checksums,
-          knownPhotoChecksums: {
-            for (final entry in (_draftFiles[id] ?? {}).entries)
-              if (entry.value is Map && entry.value['checksum'] is String)
-                entry.key: entry.value['checksum'] as String,
-          },
-          knownFields: _draftFieldJson[id] == null
-              ? null
-              : Map<String, dynamic>.from(
-                  jsonDecode(_draftFieldJson[id]!) as Map,
-                ),
-          photoType: photoType,
-        ),
-      );
+      }) {
+        var retried = false;
+        return retryDraftTransport(() {
+          final readFirst = retried;
+          retried = true;
+          return recoverDraftWrite(
+            readBeforeWrite: readFirst,
+            write: write,
+            onMismatch: ClientTelemetry.recordDraftMismatch,
+            read: () => repositories.inspections.draft(id),
+            id: id,
+            owner: _draftAuthors[id] ?? owner,
+            organizationId: org,
+            version: version,
+            fields: f,
+            photoChecksums: checksums,
+            knownPhotoChecksums: {
+              for (final entry in (_draftFiles[id] ?? {}).entries)
+                if (entry.value is Map && entry.value['checksum'] is String)
+                  entry.key: entry.value['checksum'] as String,
+            },
+            knownFields: _draftFieldJson[id] == null
+                ? null
+                : Map<String, dynamic>.from(
+                    jsonDecode(_draftFieldJson[id]!) as Map,
+                  ),
+            photoType: photoType,
+          );
+        });
+      }
+
       try {
         var version =
             _draftVersions[id] ??
@@ -3664,8 +3676,12 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
       final checksum = _draftHashes[file.bytes] ??= sha256
           .convert(file.bytes)
           .toString();
-      final record = await retryDraftTransport(
-        () => recoverDraftWrite(
+      var retried = false;
+      final record = await retryDraftTransport(() {
+        final readFirst = retried;
+        retried = true;
+        return recoverDraftWrite(
+          readBeforeWrite: readFirst,
           onMismatch: ClientTelemetry.recordDraftMismatch,
           write: (expected) => repositories.inspections.saveDraftFile(
             id,
@@ -3684,8 +3700,8 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
           knownPhotoChecksums: known,
           knownFields: fields,
           photoType: slot,
-        ),
-      );
+        );
+      });
       if (!mounted || currentUser?.id != owner || _localDraftId != id) {
         throw StateError('Заполнение инспекции прервано');
       }
@@ -3713,19 +3729,53 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
     String type,
     String label,
     PickedLocalFile file,
+  ) {
+    final owner = currentUser?.id;
+    final org = _currentInspectionOrganization?.id;
+    final id = _localDraftId;
+    final checksum = _draftHashes[file.bytes] ??= sha256
+        .convert(file.bytes)
+        .toString();
+    return _photoChecks.run((
+      owner,
+      org,
+      id,
+      type,
+      file.name,
+      checksum,
+    ), () => _validateSelectedFileOnce(type, label, file, owner, org, id));
+  }
+
+  Future<void> _validateSelectedFileOnce(
+    String type,
+    String label,
+    PickedLocalFile file,
+    String? owner,
+    String? org,
+    String? id,
   ) async {
     if (_checkingSelectedFile) {
       throw StateError('Дождитесь завершения проверки файла');
     }
+    bool sameContext() =>
+        mounted &&
+        currentUser?.id == owner &&
+        _currentInspectionOrganization?.id == org &&
+        (id == null || _localDraftId == id);
     await _persistInspectionRecovery(immediateRemote: true, retryRemote: true);
+    if (!sameContext()) throw StateError('Заполнение инспекции прервано');
+    // Capture the ID assigned by the initial local checkpoint, if necessary.
+    id ??= _localDraftId;
+    final checkpointId = id;
     if (_canRecover &&
-        _localDraftId != null &&
+        owner != null &&
+        checkpointId != null &&
         !file.name.toLowerCase().endsWith('.pdf')) {
       _pendingDraftPhotos[type] = file;
       try {
         await _recovery.stashPhoto(
-          currentUser!.id,
-          _localDraftId!,
+          owner,
+          checkpointId,
           type,
           file.name,
           file.bytes,
@@ -3734,12 +3784,14 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         /* Server verification can still persist the original. */
       }
     }
+    if (!sameContext()) throw StateError('Заполнение инспекции прервано');
     setState(() {
       _checkingSelectedFile = true;
       apiState = 'Проверка файла: $label';
     });
     try {
       final checked = await _checkAndStagePhoto(type, file);
+      if (!sameContext()) throw StateError('Заполнение инспекции прервано');
       if (![
         'manual_review',
         'local_checked',
@@ -3755,6 +3807,7 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
             'Контроль качества: $label — ${checked['moderationReason'] ?? 'Требуется ручная проверка'}';
       }
     } catch (error) {
+      if (!sameContext()) rethrow;
       if (isDraftTransportFailure(error) && _canRecover) {
         _pendingDraftPhotos.remove(type);
         // Accept the original into the local outbox. The same guarded server
@@ -3762,7 +3815,24 @@ class _ErsiDemoState extends State<ErsiDemo> with WidgetsBindingObserver {
         // A network outage must never ask the inspector to retake a good shot.
         return;
       }
-      final message = _uploadErrorText(error);
+      if (error is ApiException &&
+          checkpointId != null &&
+          (error.statusCode == 403 || error.statusCode == 409)) {
+        if (error.statusCode == 403) {
+          _draftAccessDeniedIds.add(checkpointId);
+          _draftLeaseTimer?.cancel();
+        }
+        _draftConflict = true;
+        _draftRetryTimer?.cancel();
+        _draftSyncErrors[checkpointId] =
+            error.statusCode == 409 && error.code == null
+            ? draftSyncConflictMessage
+            : error.message;
+      }
+      final message =
+          error is ApiException && error.statusCode == 409 && error.code == null
+          ? draftSyncConflictMessage
+          : _uploadErrorText(error);
       final detail = message.startsWith('Ошибка:')
           ? message
           : 'Ошибка: $label — $message';

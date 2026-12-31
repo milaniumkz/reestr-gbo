@@ -6,7 +6,7 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
  const context=await browser.newContext({viewport:{width:393,height:760}});
- const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0,photoOutageAttempts=0,rejectFirstPhoto=true;
+ const rows=new Map(),blobs=new Map(),uploads=new Map();let legacyChecks=0,submissions=0,navigations=0,releases=0,photoOutageAttempts=0,rejectFirstPhoto=true,vehicleAttempts=0,vehicleReadFailures=0,loseVehicleAcknowledgement=true;
  await context.addInitScript(({owner,org})=>{
   for(const[k,v]of Object.entries({accessToken:'synthetic',refreshToken:'synthetic-refresh',lastRoleCode:'inspection_org',lastOrganizationBin:'123456789012',diagnosticLocationAsked:true}))localStorage.setItem('flutter.'+k,JSON.stringify(v));
   localStorage.setItem('ersi-install-dismissed-at',String(Date.now()));
@@ -28,19 +28,31 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    if(method==='PUT'){const b=req.postDataJSON();assert.equal(b.version,old?.version||0);value={id:key,userId:owner,organizationId:org,version:(old?.version||0)+1,fields:b.fields,files:old?.files||{},updatedAt:new Date().toISOString()};rows.set(key,value);}
    else if(type&&method==='GET')return route.fulfill({body:blobs.get(type),contentType:'application/octet-stream'});
    else if(type&&method==='POST'){
+    if(type==='primary_vehicle'&&++vehicleAttempts>1)console.log('DUPLICATE_POST_AFTER_LOST_READBACK');
     if(type==='primary_cylinder'&&rejectFirstPhoto){rejectFirstPhoto=false;return route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({message:'Synthetic review rejection for pending photo recovery'})})}
     if(type==='primary_tech'&&photoOutageAttempts++<7){
       if(photoOutageAttempts===1)return route.abort('failed');
       return route.fulfill({status:photoOutageAttempts%2?503:504,contentType:'text/html',body:'<h1>Synthetic gateway outage</h1>'});
     }
     const raw=req.postDataBuffer(),boundary=req.headers()['content-type'].match(/boundary=(.*)/)[1],start=raw.indexOf(Buffer.from('filename=')),begin=raw.indexOf(Buffer.from('\r\n\r\n'),start)+4,end=raw.lastIndexOf(Buffer.from('\r\n--'+boundary)),bytes=Buffer.from(raw.subarray(begin,end));
-    const version=Number(raw.toString('latin1').match(/name="version"\r\n\r\n(\d+)/)[1]);assert.equal(version,old.version);
+    const version=Number(raw.toString('latin1').match(/name="version"\r\n\r\n(\d+)/)[1]);if(version!==old.version)return route.fulfill({status:409,json:{message:'Synthetic revision conflict'}});
     uploads.set(type,(uploads.get(type)||0)+1);blobs.set(type,bytes);
     const name=raw.toString('latin1').match(/filename="([^"]+)"/)[1];
     value={...old,version:old.version+1,files:{...old.files,[type]:{name,checksum:createHash('sha256').update(bytes).digest('hex'),verification:{moderationStatus:'local_checked'}}},updatedAt:new Date().toISOString()};rows.set(key,value);
     // Delayed acknowledgement models a real upload, not instant client success.
     await new Promise(r=>setTimeout(r,300));
-   }else value=old;
+    if(type==='primary_vehicle'&&loseVehicleAcknowledgement){
+      loseVehicleAcknowledgement=false;
+      vehicleReadFailures=1;
+      // A same-draft navigation checkpoint advanced while the photo response
+      // was lost. Preserve all business values and exact stored photo bytes.
+      rows.set(key,{...value,version:value.version+1,fields:{...value.fields,screen:20}});
+      return route.fulfill({status:503,json:{message:'Synthetic committed upload response lost'}});
+    }
+   }else {
+    if(method==='GET'&&!type&&vehicleReadFailures>0){vehicleReadFailures--;return route.fulfill({status:503,json:{message:'Synthetic readback outage'}});}
+    value=old;
+   }
   }
   if(path==='/inspections/photo-moderation/check'){legacyChecks++;value={moderationStatus:'local_checked'};}
   if(method==='POST'&&path.startsWith('/inspections')&&path!=='/inspections/photo-moderation/check'&&path!=='/inspections/location/resolve')submissions++;
@@ -107,6 +119,11 @@ const org='22222222-2222-4222-8222-222222222222',id='11111111-1111-4111-8111-111
    assert.equal(rows.get(id).fields.ownerName,'ORIGINAL OWNER');
    assert.deepEqual(blobs.get(slots[n]),originals[n]);
    assert.equal(uploads.get(slots[n]),1,'original upload should not repeat for moderation/checkpoint');
+   if(n===1){
+    assert.equal(vehicleAttempts,1,'lost upload acknowledgement plus readback outage must not send a second POST');
+    assert.equal(vehicleReadFailures,0);
+    console.log('PASS overlapping navigation checkpoint and lost photo acknowledgement plus lost readback: one POST, original checksum and no navigation');
+   }
    await page.getByRole('button',{name:'ДАЛЕЕ',exact:true}).click();
    if(n===2) await page.getByRole('button',{name:'СФОТОГРАФИРОВАТЬ БУМАЖНЫЙ ТЕХПАСПОРТ',exact:true}).waitFor({state:'detached'});
   }
